@@ -1,1 +1,32 @@
-*
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+
+# macOS & IDE
+.DS_Store
+.idea/
+.vscode/
+skills/
+
+# Secrets & local configuration (NEVER commit API keys!)
+.env
+.env.*
+config/local.yaml
+
+# DREAMS runtime outputs & local test artifacts
+log/
+runs/
+pseudos_dummy/
+*.db
+*.sqlite
+*.pickle
+*.pickle.txt
+
+# Local personal notes / setup cheat sheets (kept outside Git)
+github_konfiguracja.txt
+kontekst_projektu_i_praktyk_dreams_icm.md
+objasnienie_projektu.md

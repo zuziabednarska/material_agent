@@ -1,16 +1,22 @@
-name: agent3
+name: dreams
 channels:
-  - defaults
   - conda-forge
+  - defaults
 dependencies:
   - python=3.11.9
   - pip
+  - setuptools<81
   - pip:
       - langchain==0.3.27
       - langgraph==0.2.53
       - langchain-anthropic==0.3.0
+      - ase
+      - numpy
+      - pandas
+      - matplotlib
+      - pyyaml
+      - networkx
       - pysqa
       - autocat
       - executorlib
       - h5py
-prefix: /nfs/turbo/coe-venkvis/ziqiw-turbo/conda

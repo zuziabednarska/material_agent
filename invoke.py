@@ -1,4 +1,5 @@
 import os
+import shutil
 import yaml
 import getpass
 from langchain_core.messages import (
@@ -105,7 +106,8 @@ if __name__ == "__main__":
     please generate a single input script for Li BCC structure with kspacing 0.1 and ecutwfc 40
     '''
     
-    config = load_config(os.path.join('./config', "default.yaml"))
+    config_file = "local.yaml" if os.path.exists(os.path.join('./config', "local.yaml")) else "default.yaml"
+    config = load_config(os.path.join('./config', config_file))
     # check_config(config)
     
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
@@ -122,9 +124,17 @@ if __name__ == "__main__":
     # set environment variable
     os.environ["OMP_NUM_THREADS"] = "1"
     
-    # check if working directory exists, if so delete it
+    # check if working directory exists, if so delete it safely
+    resolved_wd = os.path.abspath(WORKING_DIRECTORY)
+    forbidden_paths = {
+        os.path.abspath(os.sep),
+        os.path.abspath(os.path.expanduser("~")),
+        os.path.abspath("."),
+    }
+    if resolved_wd in forbidden_paths:
+        raise ValueError(f"Refusing to delete unsafe WORKING_DIRECTORY: {resolved_wd}")
     if os.path.exists(WORKING_DIRECTORY):
-        os.system(f"rm -rf {WORKING_DIRECTORY}")
+        shutil.rmtree(WORKING_DIRECTORY)
     
     os.makedirs(WORKING_DIRECTORY, exist_ok=False)
     
@@ -185,6 +195,7 @@ if __name__ == "__main__":
     #         print("----")
 
     print("Start, check the log file for details")
+    os.makedirs("./log", exist_ok=True)
     log_filename = f"./log/agent_stream_{int(time.time())}.log"  # Add timestamp to filename
     with open(log_filename, "a") as log_file:
         log_file.write(f"=== Session started at {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n\n")

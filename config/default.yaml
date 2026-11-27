@@ -1,14 +1,13 @@
 ## Environment variables
-ANTHROPIC_API_KEY: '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'
+# Do NOT put real API keys in default.yaml!
+# Use an untracked config/local.yaml (ignored by .gitignore) or environment variables.
+ANTHROPIC_API_KEY: ''
 ANTHROPIC_MODEL: "claude-3-7-sonnet-20250219"
 
+# Pseudopotential directory (safe local default; override in config/local.yaml)
+PSEUDO_DIR: './pseudos_dummy'
 
-# Pseudo potential path
-PSEUDO_DIR: '/nfs/turbo/coe-venkvis/ziqiw-turbo/material_agent/all_lda_pbe_UPF'
-# PSEUDO_DIR: '/nfs/turbo/coe-venkvis/ziqiw-turbo/sssp'
-
-# Working directory
-# WORKING_DIR: '/nfs/turbo/coe-venkvis/ziqiw-turbo/material_agent/LDAProdNoReflecout'
-WORKING_DIR: '/nfs/turbo/coe-venkvis/ziqiw-turbo/material_agent/BEEFtry3out'
+# Working directory (safe local subfolder; NEVER set to '.' or home directory!)
+WORKING_DIR: './runs/test_dry_run'
 
 SAVE_DIALOGUE: 'True'

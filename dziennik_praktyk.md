@@ -66,3 +66,23 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
   * `bin/invoke.sh` — zachowałam jako punkt odniesienia pod klaster HPC (pokazuje zasoby rezerwowane w SLURM dla procesu agenta).
   * `README.md` oraz `figures/` — oryginalna dokumentacja i ilustracje projektu.
 * **Wynik:** w katalogu `src/` zostały wyłącznie aktywne moduły faktycznie wykorzystywane przez `invoke.py`.
+
+---
+
+### Krok 4 — Naprawa krytycznych blokerów uruchomieniowych (branch `fix/runtime-blockers`)
+* **Metodologia / uwaga o narzędziach:** Wstępną analizę kodu, identyfikację poniższych błędów oraz ich poprawę przeprowadziłam przy pomocy agenta AI (zgodnie z ustaleniami z opiekunem praktyk).
+* **Dlaczego wydzieliłam osobny branch `fix/runtime-blockers` od `dev`?**  
+  Na `dev` zostawiłam czystą bazę z poprawnym środowiskiem i posprzątanym repozytorium, bez zmian w samej logice programu. Modyfikacje aktywnego kodu prowadzę na dedykowanym branchu zadaniowym `fix/runtime-blockers`, żeby móc je osobno przetestować przed scaleniem do `dev`.
+* **Zidentyfikowane błędy blokujące uruchomienie i wprowadzone poprawki:**
+  1. **Brakujący moduł `src/var.py`:** cztery aktywne pliki (`invoke.py`, `src/planNexe2.py`, `src/tools.py`, `src/utils.py`) wykonują `from src import var`, ale plik nie istniał w repozytorium (natychmiastowy `ImportError`). Na podstawie wszystkich odwołań `var.*` w kodzie odtworzyłam `src/var.py` z 4 wymaganymi zmiennymi globalnymi: `my_WORKING_DIRECTORY = None`, `OTHER_GLOBAL_VARIABLES = {}`, `my_SAVE_DIALOGUE = True` (ponieważ `src/planNexe2.py` przestawia ją tylko na `False`, gdy opcja jest wyłączona) oraz `TOKEN_USAGE = []`.
+  2. **Zaszyte ścieżki klastra autorów i pozostawiony klucz API w `config/default.yaml`:** zastąpiłam nieistniejące ścieżki `/nfs/turbo/coe-venkvis/...` bezpiecznymi lokalnymi domyślnymi katalogami (`PSEUDO_DIR: './pseudos_dummy'`, `WORKING_DIR: './runs/test_dry_run'`) oraz usunęłam pozostawiony przez autorów klucz `ANTHROPIC_API_KEY`.
+  3. **Zabezpieczenie `invoke.py`:**
+     * Dodałam preferencyjne wczytywanie `config/local.yaml` (ignorowanego przez `.gitignore`), jeśli istnieje — żeby klucze API i lokalne ustawienia nigdy nie trafiały do `config/default.yaml` w Gicie.
+     * Zastąpiłam niebezpieczne `os.system(f"rm -rf {WORKING_DIRECTORY}")` bezpiecznym `shutil.rmtree(WORKING_DIRECTORY)` poprzedzonym blokadą uniemożliwiającą skasowanie katalogu głównego (`/`), domowego (`~`) ani bieżącego (`.`).
+     * Dodałam `os.makedirs("./log", exist_ok=True)` przed otwarciem pliku logu (wcześniej brak katalogu `./log` powodował `FileNotFoundError`).
+  4. **Usunięcie zaszytych na sztywno ścieżek `/nfs/turbo/...` i nieskończonej pętli w `src/tools.py`:**
+     * W `write_QE_script_w_ASE` (linie 370 i 416) podmieniłam zaszytą ścieżkę `/nfs/turbo/coe-venkvis/...` na `var.OTHER_GLOBAL_VARIABLES["PSEUDO_DIR"]`, a sprawdzanie ścieżki wejściowej (`inputAtomsDir`) uogólniłam za pomocą `os.path.isabs(...)` zamiast sprawdzania prefiksu `'/nfs'`.
+     * W `find_pseudopotential` zastąpiłam nieskończoną pętlę `while(1): time.sleep(60)` przy pustym `PSEUDO_DIR` czytelnym wyjątkiem `ValueError`.
+* **Wynik weryfikacji:**
+  * Wszystkie aktywne pliki projektu (`invoke.py`, `src/var.py`, `src/utils.py`, `src/myCANVAS.py`, `src/prompt.py`, `src/tools.py`, `src/planNexe2.py`) kompilują się (`py_compile`) i importują w środowisku `dreams` bez żadnych błędów.
+  * `load_config('./config/default.yaml')` poprawnie ładuje bezpieczne ścieżki lokalne do modułu `src.var`.

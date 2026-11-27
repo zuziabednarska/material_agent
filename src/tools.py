@@ -365,9 +365,10 @@ def write_QE_script_w_ASE(
     
     
     # assemble the pseudopotentials dict from the list of elements and pseudopotentials
+    pseudo_dir = var.OTHER_GLOBAL_VARIABLES["PSEUDO_DIR"]
     pseudopotentials = {}
     for element, pseudo in zip(listofElements, ppfiles):
-        if not os.path.exists(os.path.join("/nfs/turbo/coe-venkvis/ziqiw-turbo/material_agent/all_lda_pbe_UPF", pseudo)):
+        if not os.path.exists(os.path.join(pseudo_dir, pseudo)):
             # time.sleep(60)
             return f"Invalid pseudopotential file: {pseudo}. Make sure to supply the correct pseudopotential file name."
         pseudopotentials[element] = pseudo
@@ -378,7 +379,7 @@ def write_QE_script_w_ASE(
     
     tmpinputAtomsDir = inputAtomsDir
     try:
-        if not inputAtomsDir.startswith(DirOfInterests) and not inputAtomsDir.startswith(f'./{DirOfInterests}') and not inputAtomsDir.startswith('/nfs'):
+        if not os.path.isabs(inputAtomsDir) and not inputAtomsDir.startswith(DirOfInterests) and not inputAtomsDir.startswith(f'./{DirOfInterests}') and not inputAtomsDir.startswith(WORKING_DIRECTORY):
             inputAtomsDir = os.path.join(WORKING_DIRECTORY, inputAtomsDir)
             
         if inputAtomsDir.endswith('.pwi'):
@@ -413,7 +414,7 @@ def write_QE_script_w_ASE(
                 'calculation': calculation,
                 'restart_mode': restart_mode,
                 'prefix': prefix,
-                'pseudo_dir': "/nfs/turbo/coe-venkvis/ziqiw-turbo/material_agent/all_lda_pbe_UPF",
+                'pseudo_dir': pseudo_dir,
                 'outdir': './out',
                 'disk_io': disk_io,
                 'ibrav': ibrav,
@@ -492,10 +493,8 @@ def find_pseudopotential(element: str) -> str:
     """Return the pseudopotential file path for given element symbol."""
     spList = []
     pseudo_dir = var.OTHER_GLOBAL_VARIABLES["PSEUDO_DIR"]
-    if pseudo_dir is None:
-        print("find_pseudopotential tool faulty! please terminate the calculation!")
-        while(1):
-            time.sleep(60)
+    if not pseudo_dir:
+        raise ValueError("PSEUDO_DIR is not configured in config.")
     for roots, dirs, files in os.walk(f'{pseudo_dir}'):
         for file in files:
             # if element == file.split('.')[0].split('_')[0].capitalize():

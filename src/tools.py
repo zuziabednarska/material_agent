@@ -1,3 +1,42 @@
+"""LangChain ``@tool`` definitions and DFT/HPC helper routines for DREAMS agents.
+
+Important documentation note:
+    In LangChain, the docstring of every ``@tool``-decorated function is sent
+    directly to the LLM as the tool description prompt. To avoid changing model
+    behavior or inflating token usage, individual ``@tool`` docstrings are left
+    intact here; developer-facing architecture notes live in this module docstring
+    and in standard ``#`` comments.
+
+Tool groups and active bindings (see :func:`src.planNexe2.create_planning_graph`):
+    1. **Common CANVAS tools** (bound to ``Supervisor`` [read-only], ``DFT_Agent``,
+       and ``HPC_Agent``):
+       ``inspect_my_canvas``, ``read_my_canvas``, ``write_my_canvas``.
+    2. **DFT structure & input generation tools** (bound to ``DFT_Agent``):
+       ``init_structure_data``, ``generateSurface_and_getPossibleSite``,
+       ``generate_myAdsorbate``, ``add_myAdsorbate``, ``find_pseudopotential``,
+       ``write_QE_script_w_ASE``, ``generate_convergence_test``,
+       ``generate_eos_test``.
+    3. **DFT post-processing & error-diagnosis tools** (bound to ``DFT_Agent``):
+       ``get_convergence_suggestions`` (internally invokes a helper LLM),
+       ``calculate_formation_E``, ``calculate_lc``, ``get_kspacing_ecutwfc``,
+       ``analyze_BEEF_result``, ``read_energy_from_output``.
+    4. **HPC / SLURM execution tools** (bound to ``HPC_Agent``):
+       ``add_resource_suggestion``, ``submit_and_monitor_job`` (only place where
+       Quantum ESPRESSO / SLURM is actually invoked via ``pysqa``).
+    5. **Unbound / legacy tools** (currently not wired into ``planNexe2.py``):
+       ``get_files_in_dir``, ``dummy_structure``, ``write_script``,
+       ``write_LAMMPS_script``, ``find_classical_potential``, ``get_bulk_modulus``,
+       ``get_lattice_constant``, ``find_job_list``, ``read_file``,
+       ``submit_single_job``, ``read_single_output``.
+
+Known upstream limitations tracked during the ICM audit:
+    * ``get_convergence_suggestions`` hardcodes ``ChatAnthropic("claude-3-7-sonnet-20250219")``.
+    * ``add_resource_suggestion`` currently overwrites agent-suggested SLURM
+      parameters with hardcoded Artemis defaults (``venkvis-cpu``, ``ntasks=48``).
+    * ``generateSurface_and_getPossibleSite`` hardcodes ``a_dict = {'Pt': 3.92}``
+      and ``supercell_dim[-1] = 6``.
+"""
+
 from copy import deepcopy
 from matplotlib import pyplot as plt
 from matplotlib import rcParams
@@ -77,7 +116,18 @@ def write_my_canvas(key: Annotated[str, "key"],
 #     return var.my_WORKING_DIRECTORY
 
 def get_kpoints(atoms, kspacing: float) -> list:
-    """Returns the kpoints of a given ase atoms object and specific kspacing."""
+    """Compute an odd Monkhorst-Pack k-point grid from an ASE cell and ``kspacing``.
+
+    Calculates ``ceil(2 * pi / |a_i| / kspacing)`` along each lattice vector and
+    enforces odd integer counts (decrementing even values > 1, incrementing 0 to 1).
+
+    Args:
+        atoms (ase.Atoms): Atomic structure whose ``cell`` lattice vectors are used.
+        kspacing (float): Target reciprocal-space k-point spacing (in 1/Angstrom).
+
+    Returns:
+        list[int]: Three-element list ``[kx, ky, kz]`` of odd k-point counts.
+    """
     cell = atoms.cell
     # ## Check input kspacing is valid
     # if kspacing <= 0:

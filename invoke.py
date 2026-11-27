@@ -1,3 +1,18 @@
+"""Entry point for running the DREAMS (`material_agent`) multi-agent workflow.
+
+Execution flow:
+    1. Loads configuration from ``config/local.yaml`` (if present) or
+       ``config/default.yaml`` into ``src.var``.
+    2. Safely resets and initializes ``WORKING_DIRECTORY`` along with the
+       SQLite ``resource_suggestions.db`` database and the ``CANVAS`` blackboard.
+    3. Compiles the LangGraph Plan-and-Execute workflow via
+       :func:`src.planNexe2.create_planning_graph`.
+    4. Streams the selected benchmark/test prompt (``testMessage`` or
+       ``userMessage_1``..``userMessage_12``) through the graph and persists
+       logs to ``./log/agent_stream_<timestamp>.log`` (and optionally
+       ``<WORKING_DIRECTORY>/his.txt`` when ``SAVE_DIALOGUE`` is enabled).
+"""
+
 import os
 import shutil
 import yaml

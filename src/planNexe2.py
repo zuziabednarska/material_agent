@@ -1,3 +1,24 @@
+"""LangGraph Plan-and-Execute multi-agent orchestration graph for DREAMS.
+
+Graph topology::
+
+    START -> Supervisor -> (DFT_Agent | HPC_Agent) -> Supervisor -> ... -> END
+
+Key components:
+    * ``Supervisor`` (:func:`supervisor_chain_node`): maintains and updates the
+      step-by-step :class:`Plan` using structured output (:class:`Act`), routing
+      one step at a time to a worker agent or returning a final :class:`Response`.
+    * ``DFT_Agent`` & ``HPC_Agent`` (:func:`worker_agent_node`): LangGraph ReAct
+      agents bound to domain-specific tools from :mod:`src.tools`.
+    * Cooperative pause/resume via ``<WORKING_DIRECTORY>/status.txt`` (``run`` vs
+      ``stop``) and optional transcript logging to ``<WORKING_DIRECTORY>/his.txt``.
+
+Note:
+    Model initialization inside :func:`create_planning_graph` currently hardcodes
+    ``ChatAnthropic("claude-3-7-sonnet-20250219")`` and ignores ``ANTHROPIC_MODEL``
+    in config; this will be generalized when adding open-source/local LLM providers.
+"""
+
 import operator
 from typing import Annotated, Sequence, TypedDict,Literal, List, Dict, Tuple, Union
 import functools
@@ -43,6 +64,7 @@ class myStep(BaseModel):
     )
 
 class PlanExecute(TypedDict):
+    """Shared LangGraph state passed between ``Supervisor`` and worker nodes."""
     input: str
     plan: List[myStep]
     past_steps: List[myStep]
@@ -105,6 +127,15 @@ teamRestriction = """
 
 
 def print_stream(s):
+    """Print a streamed agent/graph update, record token usage, and log to ``his.txt``.
+
+    Appends ``message.usage_metadata`` (when present) to :data:`src.var.TOKEN_USAGE`
+    and writes formatted output to ``<WORKING_DIRECTORY>/his.txt`` whenever
+    :data:`src.var.my_SAVE_DIALOGUE` is True.
+
+    Args:
+        s (dict): Streamed state chunk emitted by a LangGraph agent or node.
+    """
     if "messages" not in s:
         print("#################")
         if var.my_SAVE_DIALOGUE:
@@ -147,6 +178,20 @@ def print_stream(s):
 #     return {"messages": [HumanMessage(content=s["messages"][-1].content, name=name)]}
 
 def supervisor_chain_node(state, chain, name):
+    """Execute the Supervisor node to create/update the plan or finish execution.
+
+    Checks ``<WORKING_DIRECTORY>/status.txt`` before invoking ``chain`` and pauses
+    (polling every 5s) while its content equals ``"stop"``.
+
+    Args:
+        state (PlanExecute): Current graph state (``input``, ``plan``, ``past_steps``).
+        chain: Runnable chain producing an :class:`Act` structured output.
+        name (str): Display name of the supervisor node.
+
+    Returns:
+        dict: State update with either ``{"response": ..., "next": "FINISH"}`` or
+        ``{"plan": [...], "next": <first_step_agent>}``.
+    """
     
     # read "status.txt" in the working directory
     with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r") as f:
@@ -181,6 +226,21 @@ def supervisor_chain_node(state, chain, name):
     
 
 def worker_agent_node(state, agent, name, past_steps_list):
+    """Execute the first pending plan step using a ReAct worker agent.
+
+    Honors the ``status.txt`` pause mechanism, formats the step prompt with
+    ``past_steps_list`` and the overall objective, streams tool/LLM responses, and
+    appends a summary :class:`myStep` to ``past_steps_list``.
+
+    Args:
+        state (PlanExecute): Current graph state containing the remaining ``plan``.
+        agent: Compiled LangGraph ReAct agent (``DFT_Agent`` or ``HPC_Agent``).
+        name (str): Worker identifier recorded in ``past_steps``.
+        past_steps_list (list[myStep]): Mutable history shared across graph iterations.
+
+    Returns:
+        dict: State update ``{"past_steps": past_steps_list}``.
+    """
     # read "status.txt" in the working directory
     with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r") as f:
         status = f.read()
@@ -249,15 +309,30 @@ Now, you are tasked with: {task}. Please only do this task! Do not do anything e
     }
     
 def recusive_agent_node(state, agent, name, past_steps_list):
+    """Unused legacy stub (not wired into the compiled StateGraph)."""
     print(f"Agent {name} is processing!!!!!")
     if var.my_SAVE_DIALOGUE:
         with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
             f.write(f"Agent {name} is processing!!!!!\n")
     
 def whos_next(state):
+    """Conditional edge router returning the next node name from ``state['next']``."""
     return state["next"]
         
 def create_planning_graph(config: dict) -> StateGraph:
+    """Build and compile the DREAMS Plan-and-Execute LangGraph workflow.
+
+    Initializes ``status.txt`` to ``"run"``, instantiates the supervisor and worker
+    LLMs, binds the respective tool subsets to ``Supervisor`` (2 tools),
+    ``DFT_Agent`` (17 tools), and ``HPC_Agent`` (5 tools), wires edges so workers
+    always report back to ``Supervisor``, and compiles the graph.
+
+    Args:
+        config (dict): Configuration dictionary loaded via :func:`src.utils.load_config`.
+
+    Returns:
+        CompiledStateGraph: Executable LangGraph workflow ready for ``.stream()``.
+    """
     # create a file named status.txt in the working directory
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
     with open(f"{WORKING_DIRECTORY}/status.txt", "w") as f:
@@ -418,5 +493,4 @@ def create_planning_graph(config: dict) -> StateGraph:
     graph.add_edge(START, "Supervisor") 
     # return graph.compile(checkpointer=memory)
     return graph.compile()
-
 

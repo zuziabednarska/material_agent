@@ -1,3 +1,22 @@
+"""System prompt templates and HPC resource descriptions for DREAMS agents.
+
+Active prompts imported by :mod:`src.planNexe2`:
+    * :data:`dft_agent_prompt` — system instructions for ``DFT_Agent``.
+    * :data:`hpc_agent_prompt` — system instructions for ``HPC_Agent`` (embeds
+      :data:`HPC_resources` and :data:`QE_submission_example`).
+    * :data:`supervisor_prompt` — imported in ``planNexe2.py``, though currently
+      shadowed by an inline ``supervisor_prompt`` inside ``create_planning_graph``.
+
+Legacy / currently unused prompt constants retained for reference:
+    ``dftwriter_prompt``, ``dft_reader_agent_prompt``, ``calculater_prompt``,
+    ``HPC_prompt``, ``meam_doc``, ``md_agent_prompt``.
+
+Note:
+    :data:`HPC_resources` and :data:`QE_submission_example` describe the upstream
+    University of Michigan Artemis cluster (``venkvis-cpu``, ``spack load``) and
+    will need to be updated when targeting ICM UW clusters (Okeanos/Topola).
+"""
+
 ### Prompt content
 supervisor_prompt = "You are a very powerful supervisor that manages the team of agents, but don't know current events. \
                     You are responsible for managing the conversation between the team members. \

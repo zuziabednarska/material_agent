@@ -1,3 +1,11 @@
+"""Utility functions for configuration loading, QE parsing, SLURM templates, and SQLite.
+
+Provides supporting helpers used across ``invoke.py``, ``src/tools.py``, and
+``src/planNexe2.py``, including YAML config loading into ``src.var``, Quantum ESPRESSO
+input parsing, DFT convergence parameter selection, BEEF-vdW ensemble parsing,
+``pysqa`` SLURM template generation, and ``resource_suggestions.db`` management.
+"""
+
 import sqlite3
 import os,yaml
 import pandas as pd
@@ -13,6 +21,17 @@ from ase.io import read
 import numpy as np
 
 def load_config(path: str):
+    """Load a YAML configuration file and populate ``src.var`` globals.
+
+    Copies every entry into ``var.OTHER_GLOBAL_VARIABLES`` and sets
+    ``var.my_WORKING_DIRECTORY`` from ``config["WORKING_DIR"]``.
+
+    Args:
+        path (str): Path to the YAML configuration file.
+
+    Returns:
+        dict: Parsed configuration dictionary.
+    """
     ## Load the configuration file
     with open(path) as f:
         config = yaml.load(f, Loader=yaml.FullLoader)
@@ -26,6 +45,7 @@ def load_config(path: str):
 #         _set_if_undefined(key)
 #     return 'Loaded config successfully'
 class AtomsDict(BaseModel):
+    """Pydantic schema representing serialized ASE atomic structure data."""
     numbers: List[int]
     positions: List[List[float]]
     cell: List[List[float]]
@@ -37,6 +57,13 @@ class AtomsDict(BaseModel):
 #         os.environ[var] = getpass.getpass(f"Please provide your {var}")
 
 def save_graph_to_file(graph, path: str, name: str):
+    """Render a compiled LangGraph graph to a Mermaid PNG file if dependencies allow.
+
+    Args:
+        graph: Compiled LangGraph graph supporting ``get_graph(xray=True)``.
+        path (str): Output directory path.
+        name (str): Output filename stem (without ``.png`` extension).
+    """
     try:
         im = graph.get_graph(xray=True).draw_mermaid_png()
         # print(graph.get_graph().draw_mermaid())
@@ -50,6 +77,18 @@ def save_graph_to_file(graph, path: str, name: str):
 
 
 def parse_qe_input_string(input_string):
+    """Parse a Quantum ESPRESSO ``.pwi`` text string into a structured dictionary.
+
+    Extracts namelist sections (``&control``, ``&system``, ``&electrons``, ``&ions``,
+    ``&cell``) with automatic type conversion (booleans, ints, floats) as well as
+    ``ATOMIC_SPECIES`` and ``HUBBARD (ortho-atomic)`` cards.
+
+    Args:
+        input_string (str): Raw Quantum ESPRESSO input file content.
+
+    Returns:
+        dict: Nested dictionary keyed by lowercase section names.
+    """
     sections = ['control', 'system', 'electrons', 'ions', 'cell']
     input_data = {section: {} for section in sections}
     input_data['atomic_species'] = {}
@@ -120,6 +159,16 @@ element_list = ['Se', 'W', 'Rb', 'Cl', 'Bk', 'Ge', 'Mg', 'Pt', 'Tl', 'Ir', 'Pm',
 
 
 def filter_potential(input_data: dict) -> dict:
+    """Extract an ``{element: pseudopotential_filename}`` mapping from parsed QE input.
+
+    Filters ``input_data['atomic_species']`` against the supported :data:`element_list`.
+
+    Args:
+        input_data (dict): Output dictionary produced by :func:`parse_qe_input_string`.
+
+    Returns:
+        dict: Mapping of chemical element symbols to pseudopotential filenames.
+    """
     pseudopotentials = {}
     for k,v in input_data['atomic_species'].items():
         if k in element_list:
@@ -130,7 +179,16 @@ def filter_potential(input_data: dict) -> dict:
 
 
 def create_pysqa_prerequisites(WORKING_DIRECTORY: str):
-    '''Create the pysqa prerequisites in the working directory'''
+    """Write ``slurm.sh`` and ``queue.yaml`` templates required by ``pysqa``.
+
+    Note:
+        The generated ``queue.yaml`` currently targets the upstream University of
+        Michigan cluster partition (``venkvis-cpu``) and must be adapted for ICM
+        HPC clusters (e.g., Okeanos/Topola).
+
+    Args:
+        WORKING_DIRECTORY (str): Target directory where template files are created.
+    """
     with open(os.path.join(WORKING_DIRECTORY, "slurm.sh"), "w") as file:
         file.write(r"""#!/bin/bash
 #SBATCH -J {{job_name}} # Job name
@@ -163,15 +221,22 @@ queues:
 
 def select_k_ecut(convergence_data: pd.DataFrame, error_threshold: float, natom: int):
     """
-    Select the k-point and ecut based on the provided error threshold from DFT convergence test results.
+    Select optimal ``kspacing`` and ``ecutwfc`` values from DFT convergence test results.
 
-    Parameters:
-    convergence_data (pd.DataFrame): A DataFrame containing the following columns:
-                                     'k_point' (int/float), 'ecut' (int/float), 'total_energy' (float)
-    error_threshold (float): The acceptable energy difference (absolute error threshold) in eV.
+    Evaluates energy error relative to the finest grid (minimum ``kspacing`` and
+    maximum ``ecutwfc``) in meV/atom, choosing the cheapest parameters below
+    ``error_threshold``.
 
-    Returns: 
-    (int/float, int/float): The selected k-point and ecut values.
+    Args:
+        convergence_data (pd.DataFrame): DataFrame containing columns
+            ``kspacing`` (float), ``ecutwfc`` (int/float), and ``energy`` (float, in eV).
+        error_threshold (float): Acceptable energy error threshold in meV/atom.
+        natom (int): Number of atoms in the simulation cell.
+
+    Returns:
+        tuple: ``(k_chosen, ecutwfc_chosen, finnerEcut, df_kspacing, df_ecutwfc, finnerKspacing)``,
+        where ``finnerEcut`` and ``finnerKspacing`` flag whether the chosen parameter
+        hit the boundary of the tested range (indicating finer grids may be needed).
     """
     finnerEcut = False
     finnerKspacing = False
@@ -207,6 +272,12 @@ def select_k_ecut(convergence_data: pd.DataFrame, error_threshold: float, natom:
 
 
 def initialize_database(db_file):
+    """Create the SQLite database and ``resources`` table for HPC job metadata.
+
+    Args:
+        db_file (str): Path to the SQLite database file (typically
+            ``<WORKING_DIRECTORY>/resource_suggestions.db``).
+    """
     # Connect to the SQLite database (create it if it doesn't exist)
     conn = sqlite3.connect(db_file)
     cursor = conn.cursor()
@@ -229,6 +300,14 @@ def initialize_database(db_file):
     conn.close()
 
 def add_to_database(resource_dict, db_file):
+    """Insert or replace per-job SLURM resource suggestions in the SQLite database.
+
+    Args:
+        resource_dict (dict): Mapping of ``input_filename`` to a dict with keys
+            ``partition``, ``nnodes``, ``ntasks``, ``runtime``, ``submissionScript``,
+            and ``outputFilename``.
+        db_file (str): Path to the SQLite database file.
+    """
     # Connect to the SQLite database
     conn = sqlite3.connect(db_file)
     cursor = conn.cursor()
@@ -252,14 +331,17 @@ def add_to_database(resource_dict, db_file):
     
 def read_BEEF_output(file_path: str):
     """
-    Read the BEEF output file and extract relevant information.
+    Parse a Quantum ESPRESSO BEEF-vdW output file and extract ensemble energies.
+
+    Reads the reference total energy via ASE and adds each of the 2000 ensemble
+    energy perturbations printed under ``BEEFens 2000 ensemble energies``.
 
     Args:
-        file_path (str): Path to the BEEF output file.
+        file_path (str): Path to the Quantum ESPRESSO ``.pwo`` output file.
 
     Returns:
-        dict: Dictionary containing extracted information.
-        or error info
+        numpy.ndarray | str: Array of absolute ensemble energies (in eV), or the
+        string ``"WrongCalc"`` if the BEEF ensemble block is missing.
     """
     with open(file_path,'r') as f:
         lines = f.readlines()

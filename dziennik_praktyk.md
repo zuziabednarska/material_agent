@@ -86,3 +86,20 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
 * **Wynik weryfikacji:**
   * Wszystkie aktywne pliki projektu (`invoke.py`, `src/var.py`, `src/utils.py`, `src/myCANVAS.py`, `src/prompt.py`, `src/tools.py`, `src/planNexe2.py`) kompilują się (`py_compile`) i importują w środowisku `dreams` bez żadnych błędów.
   * `load_config('./config/default.yaml')` poprawnie ładuje bezpieczne ścieżki lokalne do modułu `src.var`.
+
+---
+
+### Krok 5 — Dodanie dokumentacji (docstringów) w aktywnym kodzie
+* **Dlaczego robię to przed kolejnymi modyfikacjami kodu?**  
+  Oryginalne repozytorium prawie nie posiadało docstringów (a pojedyncze istniejące opisy, np. w `select_k_ecut` i `read_BEEF_output` w `src/utils.py`, nie zgadzały się z rzeczywistym kodem i zwracanymi typami). Uporządkowanie dokumentacji teraz — po przeanalizowaniu każdego aktywnego pliku — ułatwia dalszy rozwój i gwarantuje, że przy każdej kolejnej zmianie będziemy aktualizować spójny opis architektury. (Dokumentację również opracowałam po pełnym przeglądzie kodu przy wsparciu agenta AI).
+* **Kluczowa decyzja inżynieryjna (LangChain / LLM safety):**  
+  W LangChain docstringi funkcji z dekoratorem `@tool` (w `src/tools.py`) oraz docstringi i opisy `Field(...)` w klasach Pydantic używanych w `with_structured_output(Act)` (`myStep`, `Plan`, `Response`, `Act` w `src/planNexe2.py`) są **wysyłane bezpośrednio w prompcie do modelu LLM**. Aby nie zmienić zachowania agentów ani nie zwiększać zużycia tokenów, **celowo pozostawiłam wszystkie docstringi `@tool`, schematy Pydantic oraz treść promptów w `src/prompt.py` bez zmian**, a dokumentację techniczną umieściłam w docstringach modułów, klas pomocniczych i zwykłych funkcji.
+* **Co zostało udokumentowane (w spójnym stylu Google-style docstrings):**
+  * `invoke.py` — docstring modułu opisujący pełny przepływ uruchomieniowy programu.
+  * `src/var.py` — opisy wszystkich 4 współdzielonych zmiennych globalnych.
+  * `src/myCANVAS.py` — docstring modułu oraz pełne opisy `myDictPP`, `_myDictPP`, klasy `myCANVAS` i wszystkich jej metod (`set_working_directory`, `inspect`, `read`, `write`).
+  * `src/utils.py` — docstring modułu oraz opisy wszystkich funkcji i klasy `AtomsDict`, w tym poprawienie błędnych oryginalnych docstringów w `select_k_ecut` (rzeczywiste kolumny `kspacing`/`ecutwfc`/`energy`, próg w `meV/atom`, krotka 6-elementowa) oraz `read_BEEF_output` (zwraca `numpy.ndarray | str`, nie `dict`).
+  * `src/planNexe2.py` — docstring modułu z topologią grafu LangGraph oraz opisy `PlanExecute`, `print_stream`, `supervisor_chain_node`, `worker_agent_node`, `recusive_agent_node` (zaznaczony jako nieużywany stub), `whos_next` i `create_planning_graph`.
+  * `src/prompt.py` — docstring modułu rozróżniający prompty aktywne od nieużywanych pozostałości oraz wskazujący miejsca specyficzne dla klastra Artemis (do adaptacji pod ICM).
+  * `src/tools.py` — rozbudowany docstring modułu grupujący narzędzia na aktywne (przypięte do `Supervisor` / `DFT_Agent` / `HPC_Agent`) i niepodpięte/legacy wraz z listą znanych ograniczeń z audytu, oraz docstring funkcji pomocniczej `get_kpoints` (bez dekoratora `@tool`).
+* **Wynik weryfikacji:** wszystkie 7 aktywnych plików Pythona kompiluje się (`py_compile`), importuje bez błędów i ma zweryfikowane docstringi modułowe.

@@ -30,7 +30,6 @@ Tool groups and active bindings (see :func:`src.planNexe2.create_planning_graph`
        ``submit_single_job``, ``read_single_output``.
 
 Known upstream limitations tracked during the ICM audit:
-    * ``get_convergence_suggestions`` hardcodes ``ChatAnthropic("claude-3-7-sonnet-20250219")``.
     * ``add_resource_suggestion`` currently overwrites agent-suggested SLURM
       parameters with hardcoded Artemis defaults (``venkvis-cpu``, ``ntasks=48``).
     * ``generateSurface_and_getPossibleSite`` hardcodes ``a_dict = {'Pt': 3.92}``
@@ -82,6 +81,7 @@ import contextlib
 from autocat.surface import generate_surface_structures
 from autocat.adsorption import get_adsorption_sites, get_adsorbate_height_estimate
 from src import var
+from src.llm import get_llm
 
 ##################################################################################################
 ##                                        Common tools                                          ##
@@ -89,8 +89,8 @@ from src import var
 @tool
 def inspect_my_canvas():
     """Inspect the working canvas to get available keys"""
-    # get all keys in myCANVAS and return them as a list [key1, key2, ...]
-    return CANVAS.inspect()
+    # Return string repr so strict OpenAI-compatible APIs (Groq/vLLM) accept empty canvas "[]"
+    return str(CANVAS.inspect())
 
 @tool
 def read_my_canvas(key: Annotated[str, "key"]):
@@ -768,7 +768,7 @@ def get_convergence_suggestions(
     # config = load_config(os.path.join('./config', "default.yaml"))
     config = var.OTHER_GLOBAL_VARIABLES
     # llm = ChatAnthropic(model="claude-3-7-sonnet-20250219", api_key=config['ANTHROPIC_API_KEY'],temperature=0.0)
-    workerllm = ChatAnthropic(model="claude-3-7-sonnet-20250219", api_key=config['ANTHROPIC_API_KEY'],temperature=0.0)
+    workerllm = get_llm(config, role="worker")
     # llm = ChatAnthropic(model="claude-3-5-sonnet-20241022", api_key=config['ANTHROPIC_API_KEY'],temperature=0.0)
     # workerllm = ChatAnthropic(model="claude-3-5-sonnet-20241022", api_key=config['ANTHROPIC_API_KEY'],temperature=0.0)
     # llm = AzureChatOpenAI(model="gpt-4o", api_version="2024-08-01-preview", api_key=config["OpenAI_API_KEY"], azure_endpoint = config["OpenAI_BASE_URL"])

@@ -8,7 +8,8 @@ Execution flow:
     3. Compiles the LangGraph Plan-and-Execute workflow via
        :func:`src.planNexe2.create_planning_graph`.
     4. Streams the selected benchmark/test prompt (``testMessage`` or
-       ``userMessage_1``..``userMessage_12``) through the graph and persists
+       ``userMessage_1``..``userMessage_12``, selected via ``TASK_NAME`` in
+       config, defaulting to ``testMessage``) through the graph and persists
        logs to ``./log/agent_stream_<timestamp>.log`` (and optionally
        ``<WORKING_DIRECTORY>/his.txt`` when ``SAVE_DIALOGUE`` is enabled).
 """
@@ -120,9 +121,30 @@ if __name__ == "__main__":
     testMessage = '''
     please generate a single input script for Li BCC structure with kspacing 0.1 and ecutwfc 40
     '''
+
+    TASKS = {
+        "testMessage": testMessage,
+        "userMessage_1": userMessage_1,
+        "userMessage_2": userMessage_2,
+        "userMessage_3": userMessage_3,
+        "userMessage_4": userMessage_4,
+        "userMessage_5": userMessage_5,
+        "userMessage_6": userMessage_6,
+        "userMessage_7": userMessage_7,
+        "userMessage_8": userMessage_8,
+        "userMessage_9": userMessage_9,
+        "userMessage_10": userMessage_10,
+        "userMessage_11": userMessage_11,
+        "userMessage_12": userMessage_12,
+    }
     
     config_file = "local.yaml" if os.path.exists(os.path.join('./config', "local.yaml")) else "default.yaml"
     config = load_config(os.path.join('./config', config_file))
+    task_name = config.get("TASK_NAME", "testMessage")
+    if task_name not in TASKS:
+        raise ValueError(f"Unknown TASK_NAME '{task_name}'. Available tasks: {list(TASKS.keys())}")
+    selected_task = TASKS[task_name]
+    print(f"Selected task: {task_name} (provider={config.get('LLM_PROVIDER', 'anthropic')}, model={config.get('LLM_MODEL') or config.get('ANTHROPIC_MODEL')})")
     # check_config(config)
     
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
@@ -220,7 +242,7 @@ if __name__ == "__main__":
         
         for s in graph.stream(
             {
-                "input": f"{userMessage_6}",
+                "input": f"{selected_task}",
                 "plan": [],
                 "past_steps": []
             }, llm_config):

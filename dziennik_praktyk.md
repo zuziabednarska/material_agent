@@ -91,7 +91,7 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
 
 ### Krok 5 — Dodanie dokumentacji (docstringów) w aktywnym kodzie
 * **Dlaczego robię to przed kolejnymi modyfikacjami kodu?**  
-  Oryginalne repozytorium prawie nie posiadało docstringów (a pojedyncze istniejące opisy, np. w `select_k_ecut` i `read_BEEF_output` w `src/utils.py`, nie zgadzały się z rzeczywistym kodem i zwracanymi typami). Uporządkowanie dokumentacji teraz — po przeanalizowaniu każdego aktywnego pliku — ułatwia dalszy rozwój i gwarantuje, że przy każdej kolejnej zmianie będziemy aktualizować spójny opis architektury. (Dokumentację również opracowałam po pełnym przeglądzie kodu przy wsparciu agenta AI).
+  Oryginalne repozytorium prawie nie posiadało docstringów (a pojedyncze istniejące opisy, np. w `select_k_ecut` i `read_BEEF_output` w `src/utils.py`, nie zgadzały się z rzeczywistym kodem i zwracanymi typami). Uporządkowanie dokumentacji teraz — po przeanalizowaniu każdego aktywnego pliku — ułatwia dalszy rozwój i gwarantuje, że przy każdej kolejnej zmianie będę aktualizować spójny opis architektury. (Dokumentację również opracowałam po pełnym przeglądzie kodu przy wsparciu agenta AI).
 * **Kluczowa decyzja inżynieryjna (LangChain / LLM safety):**  
   W LangChain docstringi funkcji z dekoratorem `@tool` (w `src/tools.py`) oraz docstringi i opisy `Field(...)` w klasach Pydantic używanych w `with_structured_output(Act)` (`myStep`, `Plan`, `Response`, `Act` w `src/planNexe2.py`) są **wysyłane bezpośrednio w prompcie do modelu LLM**. Aby nie zmienić zachowania agentów ani nie zwiększać zużycia tokenów, **celowo pozostawiłam wszystkie docstringi `@tool`, schematy Pydantic oraz treść promptów w `src/prompt.py` bez zmian**, a dokumentację techniczną umieściłam w docstringach modułów, klas pomocniczych i zwykłych funkcji.
 * **Co zostało udokumentowane (w spójnym stylu Google-style docstrings):**
@@ -103,3 +103,29 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
   * `src/prompt.py` — docstring modułu rozróżniający prompty aktywne od nieużywanych pozostałości oraz wskazujący miejsca specyficzne dla klastra Artemis (do adaptacji pod ICM).
   * `src/tools.py` — rozbudowany docstring modułu grupujący narzędzia na aktywne (przypięte do `Supervisor` / `DFT_Agent` / `HPC_Agent`) i niepodpięte/legacy wraz z listą znanych ograniczeń z audytu, oraz docstring funkcji pomocniczej `get_kpoints` (bez dekoratora `@tool`).
 * **Wynik weryfikacji:** wszystkie 7 aktywnych plików Pythona kompiluje się (`py_compile`), importuje bez błędów i ma zweryfikowane docstringi modułowe.
+
+---
+
+### Krok 6 — Uniwersalne podpięcie modeli LLM (Groq) i pierwszy test „na sucho” (branch `feat/llm-provider-dry-run`)
+* **Dlaczego w tej kolejności i na osobnym branchu?**  
+  Po zweryfikowaniu poprawek z `fix/runtime-blockers` scaliłam je do `dev`, a następnie odbiłam od `dev` nowy branch `feat/llm-provider-dry-run`. Zanim podłączę Quantum ESPRESSO lub klaster HPC, chciałam odblokować obsługę otwartych modeli LLM (API kompatybilne z OpenAI: Groq, Ollama, vLLM) i uruchomić pierwszy test „na sucho” samej warstwy agentowej.
+* **Zaimplementowane zmiany w kodzie (wraz z dokumentacją, przy wsparciu agenta AI):**
+  1. **Nowy moduł `src/llm.py` (`get_llm(config, role)`):** uniwersalna fabryka modeli obsługująca `groq`, `ollama`, `vllm`, `openai_compatible`, `openai` oraz legacy `anthropic`, z możliwością ustawienia osobnych modeli dla `SUPERVISOR_MODEL` i `WORKER_MODEL`.
+  2. **Zależność `langchain-openai`:** zainstalowałam `langchain-openai==0.3.35` w środowisku `dreams`, dopisałam `langchain-openai>=0.3.0,<0.4.0` do `environment.yml` i potwierdziłam spójność przez `pip check`.
+  3. **Podmiana zaszytego `ChatAnthropic`:** w `src/planNexe2.py` (`create_planning_graph`) oraz w `src/tools.py` (`get_convergence_suggestions`) zastąpiłam bezpośrednie wywołania `ChatAnthropic` funkcją `get_llm(config, role=...)` i zaktualizowałam docstringi modułów.
+  4. **Bezpieczna konfiguracja klucza API:** klucz API Groq zapisałam wyłącznie w lokalnym pliku `config/local.yaml` (zweryfikowanym przez `git check-ignore` jako wykluczony w `.gitignore`), natomiast `config/default.yaml` zawiera wyłącznie pusty szablon konfiguracji bez sekretów.
+  5. **Wybór zadania przez konfigurację (`TASK_NAME`) w `invoke.py`:** dodałam mapowanie `TASKS` umożliwiające wybór promptu przez `config/local.yaml` lub `config/default.yaml` (domyślnie `testMessage`, które generuje pojedynczy plik `.pwi` bez wywoływania HPC/SLURM ani Quantum ESPRESSO).
+  6. **Poprawki kompatybilności z OpenAI-compatible API wykryte podczas testowania:**
+     * W `src/planNexe2.py` (`print_stream`) zabezpieczyłam odczyt `message.usage_metadata` przed wartością `None` (`getattr(message, 'usage_metadata', None)`).
+     * W `src/tools.py` zmieniłam `inspect_my_canvas()` z `return CANVAS.inspect()` na `return str(CANVAS.inspect())`, ponieważ pusta lista `[]` była odrzucana błędem `400 BadRequestError` przez ścisłe API OpenAI-compatible (Groq).
+* **Przeprowadzony test (podsumowanie):**
+  * Uruchomiłam pierwszy pełny test programu „na sucho” (`python invoke.py`, zadanie `testMessage`) na API **Groq** z otwartym modelem **`openai/gpt-oss-120b`**, bez użycia klastra HPC ani Quantum ESPRESSO (z lokalną atrapą `./pseudos_dummy/Li_pbe.UPF`).
+  * Test zakończył się **sukcesem (`exit code 0`)** — pętla `Supervisor ↔ DFT_Agent` poprawnie wygenerowała pliki `Li-bcc.xyz` i `Li_bcc_scfs.pwi` oraz zaktualizowała `CANVAS`, ujawniając przy okazji bardzo ciekawe obserwacje badawcze (m.in. halucynację w końcowej odpowiedzi tekstowej `Supervisor` mimo poprawnego pliku ASE na dysku oraz wysoki narzut tokenów wejściowych `DFT_Agent`).
+  * **Szczegółowy opis eksperymentu (po angielsku), komunikacja między agentami, logi, wyniki i wnioski znajdują się w osobnym raporcie:**  
+    → [Experiment 01 — First DREAMS Dry Run (Groq, `openai/gpt-oss-120b`)](experiments/01_dry_run_groq.md)
+
+---
+
+## 3. Załączniki — raporty z eksperymentów
+
+1. [Experiment 01 — First DREAMS Dry Run (Groq, `openai/gpt-oss-120b`)](experiments/01_dry_run_groq.md) — weryfikacja pętli Plan-and-Execute (`testMessage`) bez HPC i Quantum ESPRESSO.

@@ -14,9 +14,9 @@ Key components:
       ``stop``) and optional transcript logging to ``<WORKING_DIRECTORY>/his.txt``.
 
 Note:
-    Model initialization inside :func:`create_planning_graph` currently hardcodes
-    ``ChatAnthropic("claude-3-7-sonnet-20250219")`` and ignores ``ANTHROPIC_MODEL``
-    in config; this will be generalized when adding open-source/local LLM providers.
+    Model initialization inside :func:`create_planning_graph` delegates to
+    :func:`src.llm.get_llm` so the supervisor and worker agents can switch
+    between Groq, Ollama, vLLM, OpenAI-compatible APIs, or Anthropic via config.
 """
 
 import operator
@@ -44,6 +44,7 @@ from pydantic import BaseModel, Field
 from src.tools import *
 from src.prompt import dft_agent_prompt,hpc_agent_prompt,supervisor_prompt
 from src import var
+from src.llm import get_llm
 
 members = ["DFT_Agent", "HPC_Agent"]
 instructions = [dft_agent_prompt, hpc_agent_prompt]
@@ -155,7 +156,7 @@ def print_stream(s):
                     f.write(repr(message))
                     f.write("\n")
         else:
-            if hasattr(message, 'usage_metadata'):
+            if getattr(message, 'usage_metadata', None):
                 var.TOKEN_USAGE.append(message.usage_metadata)
                 print(f"input_tokens: {message.usage_metadata['input_tokens']}, output_tokens: {message.usage_metadata['output_tokens']}")
                 if var.my_SAVE_DIALOGUE:
@@ -339,8 +340,8 @@ def create_planning_graph(config: dict) -> StateGraph:
         f.write("run")
     
     # Define the model
-    llm = ChatAnthropic(model="claude-3-7-sonnet-20250219", api_key=config['ANTHROPIC_API_KEY'],temperature=0.0)
-    workerllm = ChatAnthropic(model="claude-3-7-sonnet-20250219", api_key=config['ANTHROPIC_API_KEY'],temperature=0.0)
+    llm = get_llm(config, role="supervisor")
+    workerllm = get_llm(config, role="worker")
     # workerllm = ChatAnthropic(model="claude-3-5-sonnet-20241022", api_key=config['ANTHROPIC_API_KEY'],temperature=0.0)
     # llm = AzureChatOpenAI(model="gpt-4o", api_version="2024-08-01-preview", api_key=config["OpenAI_API_KEY"], azure_endpoint = config["OpenAI_BASE_URL"])
     # workerllm = AzureChatOpenAI(model="gpt-4o", api_version="2024-08-01-preview", api_key=config["OpenAI_API_KEY"], azure_endpoint = config["OpenAI_BASE_URL"], model_kwargs={'parallel_tool_calls': False})
@@ -493,4 +494,3 @@ def create_planning_graph(config: dict) -> StateGraph:
     graph.add_edge(START, "Supervisor") 
     # return graph.compile(checkpointer=memory)
     return graph.compile()
-

@@ -46,3 +46,23 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
     * katalogów i plików generowanych w trakcie uruchamiania DREAMS (`log/`, `runs/`, `pseudos_dummy/`, `*.db`, `*.pickle`, `*.pickle.txt`),
     * prywatnych notatek pomocniczych niezwiązanych z kodem (`github_konfiguracja.txt`, `kontekst_projektu_i_praktyk_dreams_icm.md`, `objasnienie_projektu.md`).
 * **Wynik:** `git status` ponownie poprawnie wykrywa nowe i zmodyfikowane pliki projektu (`environment.yml`, `.gitignore`, `dziennik_praktyk.md`), jednocześnie ukrywając pliki IDE i lokalne notatki.
+
+---
+
+### Krok 3 — Czyszczenie repozytorium z nieużywanych plików (martwego kodu)
+* **Dlaczego robię porządek przed dalszą edycją kodu?**  
+  W oryginalnym repozytorium autorzy zostawili starsze wersje architektury agentów oraz przypadkowe pliki testowe. Usunięcie nieużywanych plików na branchu `dev` (przy zachowaniu pełnego oryginału na nietkniętym branchu `main`) upraszcza strukturę projektu, eliminuje ryzyko edytowania martwego kodu i ułatwia późniejsze utrzymanie oraz analizę zależności.
+* **Jak zweryfikowałam, co można bezpiecznie usunąć?**  
+  Przejrzałam listę wszystkich plików śledzonych przez Gita (`git ls-files`), przeszukałam cały kod pod kątem importów i odwołań (`grep`) oraz sprawdziłam zawartość każdego kandydata do usunięcia.
+* **Usunięte pliki (`git rm`) i uzasadnienie:**
+  1. `src/agent.py` — stara funkcja `create_agent`, używana wyłącznie przez przestarzałe `src/graph.py` i `src/planNexeHighPlan.py`; nigdzie nieimportowana przez aktywny pipeline (`invoke.py` → `src/planNexe2.py`).
+  2. `src/graph.py` — pierwsza, nieaktywna wersja grafu agentów (w `invoke.py` linia 13 zakomentowana; zawierała odwołania do już nieistniejących nazw funkcji narzędziowych).
+  3. `src/planNexeHighPlan.py` — starszy wariant planisty (w `invoke.py` linia 15 zakomentowana; importował nieobecne w `environment.yml` pakiety `langchain_openai` i `langchain_deepseek` oraz stare `src.agent` i `src.graph`).
+  4. `src/rag.py` — 35-linijkowy przykład skopiowany z tutoriala LangChaina (indeksowanie bloga Lilian Weng przez `Chroma`/`OpenAIEmbeddings`); nigdzie nieimportowany w projekcie.
+  5. `bin/run_md.sh` — jednolinijkowa pozostałość po niedokończonym pomyśle symulacji dynamiki molekularnej LAMMPS (`lmp_mpi`); nieużywana.
+  6. `relax.traj` — przypadkowo dodany binarny plik wynikowy trajektorii ASE (jedyne odwołanie w `src/tools.py`, linia 887, było zakomentowane).
+* **Pliki celowo pozostawione:**
+  * Aktywny kod i konfiguracja: `invoke.py`, `config/default.yaml`, `environment.yml`, `.gitignore`, `src/planNexe2.py`, `src/tools.py`, `src/prompt.py`, `src/myCANVAS.py`, `src/utils.py`.
+  * `bin/invoke.sh` — zachowałam jako punkt odniesienia pod klaster HPC (pokazuje zasoby rezerwowane w SLURM dla procesu agenta).
+  * `README.md` oraz `figures/` — oryginalna dokumentacja i ilustracje projektu.
+* **Wynik:** w katalogu `src/` zostały wyłącznie aktywne moduły faktycznie wykorzystywane przez `invoke.py`.

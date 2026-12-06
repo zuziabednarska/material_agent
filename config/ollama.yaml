@@ -1,7 +1,11 @@
 ## Local Ollama configuration for DREAMS (no API key required)
-# Setup once:
-#   ollama pull gpt-oss:20b
-#   ollama create gpt-oss-20b-16k -f config/Modelfile.gpt-oss-20b-16k
+# Keep this single file for all local Ollama experiments — just swap `LLM_MODEL` below!
+# (Your private Groq API key remains safely untouched in gitignored `config/local.yaml`.)
+#
+# Quick setup for any Ollama model with 16k context (0 extra disk space):
+#   ollama pull <model>
+#   printf 'FROM <model>\nPARAMETER num_ctx 16384\n' > /tmp/Modelfile.dreams
+#   ollama create <model-16k> -f /tmp/Modelfile.dreams
 #
 # Run with:
 #   python invoke.py --config ollama.yaml
@@ -9,15 +13,15 @@
 #   DREAMS_CONFIG=ollama.yaml python invoke.py
 #
 # All agents (Supervisor, DFT_Agent, HPC_Agent, Convergence_Helper) share LLM_MODEL.
-# Note: Ollama's OpenAI-compatible /v1/chat/completions endpoint ignores per-request
-# `options.num_ctx`, so we use the zero-overhead `gpt-oss-20b-16k` Modelfile alias
-# (16,384 context window instead of Ollama's default 4,096).
 LLM_PROVIDER: 'ollama'
-LLM_MODEL: 'gpt-oss-20b-16k'
+LLM_MODEL: 'qwen3-14b-16k'
 LLM_BASE_URL: 'http://localhost:11434/v1'
 LLM_API_KEY: ''
 LLM_TEMPERATURE: 0.0
 LLM_MAX_RETRIES: 4
+# Optional: 'none' disables Qwen3 <think> chains (prevents greedy temp=0.0 loops & speeds up inference 5-10x)
+LLM_REASONING_EFFORT: 'none'
+LLM_TIMEOUT: 180
 
 # Prompt/task selector ('testMessage' runs the standard dry run without HPC/QE)
 TASK_NAME: 'testMessage'

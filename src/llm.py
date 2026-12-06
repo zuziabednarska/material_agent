@@ -71,6 +71,8 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
 
     temperature = float(config.get("LLM_TEMPERATURE", 0.0))
     max_retries = int(config.get("LLM_MAX_RETRIES", 8))
+    reasoning_effort = config.get("LLM_REASONING_EFFORT")
+    timeout = config.get("LLM_TIMEOUT")
 
     role_key = f"{role.upper()}_MODEL"
     model = config.get(role_key) or config.get("LLM_MODEL")
@@ -98,4 +100,8 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
     }
     if base_url:
         kwargs["base_url"] = base_url
+    if timeout:
+        kwargs["timeout"] = float(timeout)
+    if reasoning_effort:
+        kwargs["extra_body"] = {"reasoning_effort": str(reasoning_effort).strip().lower()}
     return ChatOpenAI(**kwargs)

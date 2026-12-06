@@ -191,6 +191,7 @@ if __name__ == "__main__":
         "supervisor_model": config.get("SUPERVISOR_MODEL") or model_name,
         "worker_model": config.get("WORKER_MODEL") or model_name,
         "temperature": config.get("LLM_TEMPERATURE"),
+        "reasoning_effort": config.get("LLM_REASONING_EFFORT"),
         "pseudo_dir": config.get("PSEUDO_DIR"),
         "working_dir": WORKING_DIRECTORY,
         "save_dialogue": save_dialogue,

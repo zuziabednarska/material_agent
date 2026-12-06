@@ -4,16 +4,20 @@ Execution flow:
     1. Loads configuration from ``config/local.yaml`` (if present) or
        ``config/default.yaml`` into ``src.var``.
     2. Safely resets and initializes ``WORKING_DIRECTORY`` along with the
-       SQLite ``resource_suggestions.db`` database and the ``CANVAS`` blackboard.
+       SQLite ``resource_suggestions.db`` database, ``CANVAS`` blackboard,
+       and token usage counters.
     3. Compiles the LangGraph Plan-and-Execute workflow via
        :func:`src.planNexe2.create_planning_graph`.
     4. Streams the selected benchmark/test prompt (``testMessage`` or
        ``userMessage_1``..``userMessage_12``, selected via ``TASK_NAME`` in
-       config, defaulting to ``testMessage``) through the graph and persists
-       logs to ``./log/agent_stream_<timestamp>.log`` (and optionally
-       ``<WORKING_DIRECTORY>/his.txt`` when ``SAVE_DIALOGUE`` is enabled).
+       config, defaulting to ``testMessage``) through the graph, logs all
+       agent transitions to ``./log/agent_stream_<timestamp>.log`` (and
+       optionally ``<WORKING_DIRECTORY>/his.txt`` when ``SAVE_DIALOGUE`` is
+       enabled), and writes an aggregated token/duration report to
+       ``<WORKING_DIRECTORY>/token_usage.json``.
 """
 
+import json
 import os
 import shutil
 import time
@@ -21,7 +25,14 @@ import time
 from src import var
 from src.myCANVAS import CANVAS
 from src.planNexe2 import create_planning_graph as create_graph
-from src.utils import initialize_database, load_config, parse_bool
+from src.utils import (
+    format_token_usage_summary,
+    initialize_database,
+    load_config,
+    parse_bool,
+    reset_token_usage,
+    summarize_token_usage,
+)
 
 
 if __name__ == "__main__":
@@ -124,7 +135,9 @@ if __name__ == "__main__":
         raise ValueError(f"Unknown TASK_NAME '{task_name}'. Available tasks: {list(TASKS.keys())}")
     selected_task = TASKS[task_name]
     save_dialogue = parse_bool(config.get("SAVE_DIALOGUE", True), default=True)
-    print(f"Selected task: {task_name} (provider={config.get('LLM_PROVIDER', 'openai_compatible')}, model={config.get('LLM_MODEL')})")
+    provider = config.get("LLM_PROVIDER", "openai_compatible")
+    model_name = config.get("LLM_MODEL")
+    print(f"Selected task: {task_name} (provider={provider}, model={model_name})")
 
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
     banner = "##  Working directory: " + WORKING_DIRECTORY + " ##"
@@ -135,6 +148,7 @@ if __name__ == "__main__":
     assert WORKING_DIRECTORY is not None, "Please set the WORKING_DIRECTORY var"
 
     CANVAS.set_working_directory(WORKING_DIRECTORY)
+    reset_token_usage()
     os.environ["OMP_NUM_THREADS"] = "1"
 
     # Safely reset working directory
@@ -162,32 +176,58 @@ if __name__ == "__main__":
     print("Start, check the log file for details")
     os.makedirs("./log", exist_ok=True)
     log_filename = f"./log/agent_stream_{int(time.time())}.log"
+    session_start = time.time()
+
     with open(log_filename, "a") as log_file:
         log_file.write(f"=== Session started at {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n\n")
         if save_dialogue:
             with open(f"{WORKING_DIRECTORY}/his.txt", "a") as f:
                 f.write(f"=== Session started at {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n\n")
 
-        for s in graph.stream(
-            {
-                "input": f"{selected_task}",
-                "plan": [],
-                "past_steps": []
-            }, llm_config):
+        try:
+            for s in graph.stream(
+                {
+                    "input": f"{selected_task}",
+                    "plan": [],
+                    "past_steps": []
+                }, llm_config):
 
-            if "__end__" not in s:
-                print(s)
-                print("----")
-                if save_dialogue:
-                    with open(f"{WORKING_DIRECTORY}/his.txt", "a") as f:
-                        f.write(repr(s) + "\n")
-                        f.write("----\n")
+                if "__end__" not in s:
+                    print(s)
+                    print("----")
+                    if save_dialogue:
+                        with open(f"{WORKING_DIRECTORY}/his.txt", "a") as f:
+                            f.write(repr(s) + "\n")
+                            f.write("----\n")
 
-                log_file.write(f"{s}\n")
-                log_file.write("----\n")
-                log_file.flush()
-        log_file.write(f"=== Session ended at {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n\n")
-        if save_dialogue:
-            with open(f"{WORKING_DIRECTORY}/his.txt", "a") as f:
-                f.write(f"=== Session ended at {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n\n")
+                    log_file.write(f"{s}\n")
+                    log_file.write("----\n")
+                    log_file.flush()
+        finally:
+            duration_seconds = time.time() - session_start
+            usage_summary = summarize_token_usage()
+            summary_text = format_token_usage_summary(usage_summary, duration_seconds=duration_seconds)
+
+            print(summary_text)
+            log_file.write(summary_text + "\n")
+            log_file.write(f"=== Session ended at {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n\n")
+            log_file.flush()
+
+            if save_dialogue:
+                with open(f"{WORKING_DIRECTORY}/his.txt", "a") as f:
+                    f.write(summary_text + "\n")
+                    f.write(f"=== Session ended at {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n\n")
+
+            token_report = {
+                "task_name": task_name,
+                "provider": provider,
+                "model": model_name,
+                "supervisor_model": config.get("SUPERVISOR_MODEL") or model_name,
+                "worker_model": config.get("WORKER_MODEL") or model_name,
+                "duration_seconds": round(duration_seconds, 2),
+                **usage_summary,
+            }
+            with open(os.path.join(WORKING_DIRECTORY, "token_usage.json"), "w") as f:
+                json.dump(token_report, f, indent=2)
+
     print("End, check the log file for details")

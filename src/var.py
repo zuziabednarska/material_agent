@@ -14,5 +14,8 @@ OTHER_GLOBAL_VARIABLES = {}
 #: Flag controlling whether agent transcripts are appended to ``his.txt``.
 my_SAVE_DIALOGUE = True
 
-#: Accumulated ``usage_metadata`` dictionaries collected from streamed LLM replies.
+#: Per-call token usage records collected across all agents (Supervisor, workers, helpers).
 TOKEN_USAGE = []
+
+#: Set of LangChain message IDs already counted in :data:`TOKEN_USAGE` to prevent double counting.
+SEEN_USAGE_MESSAGE_IDS = set()

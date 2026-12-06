@@ -158,6 +158,38 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
 
 ---
 
+### Krok 8 — Naprawa podwójnego logowania tokenów i pełne zliczanie zużycia LLM (branch `cleanup-and-logic-fixes`)
+* **Dlaczego?**  
+  W pierwszym teście „na sucho” (`Experiment 01`) oraz podczas audytu kodu wyszły trzy poważne błędy w telemetrii tokenów:
+  1. **Podwójne logowanie ostatniego wywołania agenta roboczego:** w `worker_agent_node` (`src/planNexe2.py`) funkcja `print_stream` była wywoływana zarówno dla każdego kroku w pętli `for agent_response in agent.stream(...)`, jak i **ponownie po pętli** dla ostatniego `agent_response` — przez co ostatnia wiadomość `DFT_Agent` / `HPC_Agent` trafiała dwa razy do `his.txt` i podwajała licznik w `var.TOKEN_USAGE`.
+  2. **Niewidoczne zużycie `Supervisor`:** łańcuch `supervisor_chain` używał `.with_structured_output(Act)` bez `include_raw=True`, zwracając wyłącznie obiekt Pydantic `Act` i tracąc surową odpowiedź `AIMessage` z metadanymi tokenów.
+  3. **Niewidoczne zużycie pomocnika zbieżności (`get_convergence_suggestions`):** ukryte wywołanie LLM wewnątrz narzędzia w `src/tools.py` w ogóle nie rejestrowało swoich tokenów, a `invoke.py` wypisywał podsumowanie `var.TOKEN_USAGE` dopiero na końcu (bez rozbicia na agentów i bez zapisu przy błędzie w trakcie sesji).  
+  Dokładne zliczanie wszystkich tokenów jest kluczowe przed dalszą optymalizacją pod małe lokalne modele (Ollama/vLLM) na klastrze HPC.
+* **Zaimplementowane zmiany w kodzie (przy wsparciu agenta AI):**
+  1. **`src/var.py`:** dodałam globalny zbiór `SEEN_USAGE_MESSAGE_IDS = set()` obok `TOKEN_USAGE = []` do bezpiecznej deduplikacji wiadomości LLM po `message.id`.
+  2. **`src/utils.py` (scentralizowana telemetria tokenów):**
+     * `reset_token_usage()` — zeruje `var.TOKEN_USAGE` i `var.SEEN_USAGE_MESSAGE_IDS` na starcie sesji.
+     * `extract_token_usage(message)` — odczytuje `input_tokens`, `output_tokens`, `total_tokens` ze standardowego `message.usage_metadata` (LangChain 0.3) z automatycznym fallbackiem na `message.response_metadata["token_usage"]` / `["usage"]` (spotykane w części serwerów OpenAI-compatible).
+     * `record_token_usage(message, agent_name, log_to_history=True)` — deduplikuje po `message.id`, dopisuje ustrukturyzowany wpis (`agent`, `input_tokens`, `output_tokens`, `total_tokens`, `message_id`) do `var.TOKEN_USAGE` oraz loguje do stdout i `his.txt` w czytelnym formacie `[<agent_name>] input_tokens: ..., output_tokens: ..., total_tokens: ...`.
+     * `summarize_token_usage()` oraz `format_token_usage_summary(summary, duration_seconds)` — agregują zużycie całkowite oraz w rozbiciu per agent (`calls`, `input_tokens`, `output_tokens`, `total_tokens`).
+  3. **`src/planNexe2.py`:**
+     * W `create_planning_graph` przełączyłam `supervisor_chain` na `.with_structured_output(Act, include_raw=True)`.
+     * W `supervisor_chain_node` obsługuję słownik `{"raw", "parsed", "parsing_error"}`, rejestruję tokeny z `raw` przez `record_token_usage(raw_msg, agent_name=name, log_to_history=True)` i rzucam czytelny `ValueError` w razie błędu parsowania `Act`.
+     * W `print_stream(s, agent_name="Worker")` zastąpiłam ręczne dopisywanie do `var.TOKEN_USAGE` wywołaniem `record_token_usage(...)`.
+     * W `worker_agent_node` usunęłam zduplikowane wywołanie `print_stream(agent_response)` po pętli `agent.stream(...)` (oraz powtórzony log `"Agent {name} is processing!!!!!"`) i przekazałam `agent_name=name` do `print_stream`.
+  4. **`src/tools.py`:** w `get_convergence_suggestions` dodałam rejestrację tokenów przez `record_token_usage(agent_response, agent_name="Convergence_Helper", log_to_history=True)` natychmiast po `workerllm.invoke(invokingMsg)`.
+  5. **`invoke.py`:** na starcie sesji wywołuję `reset_token_usage()` i mierzę `session_start = time.time()`, a główną pętlę `graph.stream(...)` owinęłam blokiem `try ... finally`, dzięki czemu podsumowanie (całkowite i per agent) zawsze trafia na stdout, do `log/<timestamp>_*.log`, do `his.txt` oraz jako plik JSON `<WORKING_DIRECTORY>/token_usage.json` — nawet gdy uruchomienie przerwie się w połowie.
+* **Wynik weryfikacji:**
+  * Kompilacja `py_compile` przeszła bez błędów na wszystkich 8 plikach Pythona w środowisku `dreams`.
+  * Offline'owy test jednostkowo-integracyjny na mockach (`Supervisor` z `include_raw=True`, `DFT_Agent` w `worker_agent_node`, ponowne podanie tego samego `message.id` oraz `Convergence_Helper` korzystający z fallbacku `response_metadata["token_usage"]`) potwierdził:
+    * `Supervisor`: 1 wywołanie (500 in / 80 out / 580 total),
+    * `DFT_Agent`: 2 wywołania (7100 in / 70 out / 7170 total) — ostatnia wiadomość (`Intermediate Answer: Done.`) i jej wpis tokenów pojawiły się w `his.txt` **dokładnie 1 raz**,
+    * duplikat `message.id` został poprawnie zignorowany (brak podwójnego zliczania),
+    * `Convergence_Helper`: 1 wywołanie (400 in / 30 out / 430 total),
+    * łączna suma z `summarize_token_usage()`: 4 wywołania, 8000 in / 180 out / 8180 total.
+
+---
+
 ## 3. Załączniki — raporty z eksperymentów
 
 1. [Experiment 01 — First DREAMS Dry Run (Groq, `openai/gpt-oss-120b`)](experiments/01_dry_run_groq.md) — weryfikacja pętli Plan-and-Execute (`testMessage`) bez HPC i Quantum ESPRESSO.

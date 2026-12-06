@@ -62,6 +62,7 @@ from src.utils import (
     create_pysqa_prerequisites,
     initialize_database,
     read_BEEF_output,
+    record_token_usage,
     select_k_ecut,
 )
 
@@ -568,6 +569,7 @@ Please use the format: parameterX: suggestionX, reasonX; parameterY: suggestionY
                 ("user", task_formatted)
             ]
             agent_response = workerllm.invoke(invokingMsg)
+            record_token_usage(agent_response, agent_name="Convergence_Helper", log_to_history=True)
 
             finalSuggestion += agent_response.content + "\n\n"
             print(agent_response.content + "\n\n")

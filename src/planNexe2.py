@@ -6,8 +6,8 @@ Graph topology::
 
 Key components:
     * ``Supervisor`` (:func:`supervisor_chain_node`): maintains and updates the
-      step-by-step :class:`Plan` using structured output (:class:`Act`), routing
-      one step at a time to a worker agent or returning a final :class:`Response`.
+      step-by-step :class:`Plan` using structured output (:class:`Act`) with
+      ``include_raw=True`` so its LLM token usage is tracked alongside workers.
     * ``DFT_Agent`` & ``HPC_Agent`` (:func:`worker_agent_node`): LangGraph ReAct
       agents bound to domain-specific tools from :mod:`src.tools`.
     * Cooperative pause/resume via ``<WORKING_DIRECTORY>/status.txt`` (``run`` vs
@@ -52,7 +52,7 @@ from src.tools import (
     write_QE_script_w_ASE,
     write_my_canvas,
 )
-from src.utils import parse_bool
+from src.utils import parse_bool, record_token_usage
 
 members = ["DFT_Agent", "HPC_Agent"]
 OPTIONS = members
@@ -128,15 +128,16 @@ teamRestriction = """
 """
 
 
-def print_stream(s):
+def print_stream(s, agent_name: str = "Worker"):
     """Print a streamed agent/graph update, record token usage, and log to ``his.txt``.
 
-    Appends ``message.usage_metadata`` (when present) to :data:`src.var.TOKEN_USAGE`
-    and writes formatted output to ``<WORKING_DIRECTORY>/his.txt`` whenever
-    :data:`src.var.my_SAVE_DIALOGUE` is True.
+    Delegates token accounting to :func:`src.utils.record_token_usage` (which
+    deduplicates by message ID and logs to ``his.txt`` when
+    :data:`src.var.my_SAVE_DIALOGUE` is True).
 
     Args:
         s (dict): Streamed state chunk emitted by a LangGraph agent or node.
+        agent_name (str): Name of the agent producing this stream chunk.
     """
     if "messages" not in s:
         print("#################")
@@ -157,12 +158,7 @@ def print_stream(s):
                     f.write(repr(message))
                     f.write("\n")
         else:
-            if getattr(message, 'usage_metadata', None):
-                var.TOKEN_USAGE.append(message.usage_metadata)
-                print(f"input_tokens: {message.usage_metadata['input_tokens']}, output_tokens: {message.usage_metadata['output_tokens']}")
-                if var.my_SAVE_DIALOGUE:
-                    with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
-                        f.write(f"input_tokens: {message.usage_metadata['input_tokens']}, output_tokens: {message.usage_metadata['output_tokens']}\n")
+            record_token_usage(message, agent_name=agent_name, log_to_history=True)
             message.pretty_print()
             if var.my_SAVE_DIALOGUE:
                 with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
@@ -177,12 +173,14 @@ def print_stream(s):
 def supervisor_chain_node(state, chain, name):
     """Execute the Supervisor node to create/update the plan or finish execution.
 
-    Checks ``<WORKING_DIRECTORY>/status.txt`` before invoking ``chain`` and pauses
-    (polling every 5s) while its content equals ``"stop"``.
+    Checks ``<WORKING_DIRECTORY>/status.txt`` before invoking ``chain``, pauses
+    (polling every 5s) while its content equals ``"stop"``, and records
+    ``Supervisor`` token usage from the raw structured-output response.
 
     Args:
         state (PlanExecute): Current graph state (``input``, ``plan``, ``past_steps``).
-        chain: Runnable chain producing an :class:`Act` structured output.
+        chain: Runnable chain producing ``{"raw": AIMessage, "parsed": Act, "parsing_error": ...}``
+            (or a direct :class:`Act` instance).
         name (str): Display name of the supervisor node.
 
     Returns:
@@ -208,7 +206,17 @@ def supervisor_chain_node(state, chain, name):
             f.write(str(state))
             f.write("\n")
 
-    output = chain.invoke(state)
+    result = chain.invoke(state)
+    if isinstance(result, dict) and "parsed" in result:
+        raw_msg = result.get("raw")
+        if raw_msg is not None:
+            record_token_usage(raw_msg, agent_name=name, log_to_history=True)
+        parsing_error = result.get("parsing_error")
+        output = result.get("parsed")
+        if parsing_error is not None or output is None:
+            raise ValueError(f"Supervisor structured output parsing failed: {parsing_error}")
+    else:
+        output = result
 
     if isinstance(output.action, Response):
         return {"response": output.action.response, "next": "FINISH"}
@@ -220,13 +228,14 @@ def worker_agent_node(state, agent, name, past_steps_list):
     """Execute the first pending plan step using a ReAct worker agent.
 
     Honors the ``status.txt`` pause mechanism, formats the step prompt with
-    ``past_steps_list`` and the overall objective, streams tool/LLM responses, and
-    appends a summary :class:`myStep` to ``past_steps_list``.
+    ``past_steps_list`` and the overall objective, streams tool/LLM responses
+    (logging each streamed chunk once), and appends a summary :class:`myStep`
+    to ``past_steps_list``.
 
     Args:
         state (PlanExecute): Current graph state containing the remaining ``plan``.
         agent: Compiled LangGraph ReAct agent (``DFT_Agent`` or ``HPC_Agent``).
-        name (str): Worker identifier recorded in ``past_steps``.
+        name (str): Worker identifier recorded in ``past_steps`` and token metrics.
         past_steps_list (list[myStep]): Mutable history shared across graph iterations.
 
     Returns:
@@ -269,20 +278,15 @@ Now, you are tasked with: {task}. Please only do this task! Do not do anything e
         with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
             f.write(task_formatted)
             f.write("\n")
-    print(f"Agent {name} is processing!!!!!")
-    if var.my_SAVE_DIALOGUE:
-        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
-            f.write(f"Agent {name} is processing!!!!!\n")
 
+    agent_response = None
     for agent_response in agent.stream(
         {"messages": [("user", task_formatted)]}, {"configurable": {"thread_id": "1"}, "recursion_limit": 1000}
     ):
         agent_response = next(iter(agent_response.values()))
-        print_stream(agent_response)
+        print_stream(agent_response, agent_name=name)
 
     past_steps_list.append(myStep(step=agent_response["messages"][-1].content, agent=name))
-
-    print_stream(agent_response)
 
     return {
         "past_steps": past_steps_list,
@@ -359,12 +363,14 @@ def create_planning_graph(config: dict) -> StateGraph:
         """
     )
 
-    # System Supervisor with tool bind and with_structured_output
+    # System Supervisor with structured output (include_raw=True preserves usage_metadata)
     supervisor_tools = [
         inspect_my_canvas,
         read_my_canvas,
     ]
-    supervisor_chain = supervisor_prompt | llm.bind_tools(supervisor_tools).with_structured_output(Act)
+    supervisor_chain = supervisor_prompt | llm.bind_tools(supervisor_tools).with_structured_output(
+        Act, include_raw=True
+    )
     supervisor_agent = functools.partial(supervisor_chain_node, chain=supervisor_chain, name="Supervisor")
 
     PAST_STEPS = []

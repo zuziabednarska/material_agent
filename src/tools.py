@@ -273,7 +273,7 @@ def write_QE_script_w_ASE(
         assert inputAtomsDir.endswith('.pwi'), "inputAtomsDir must be a .pwi file with relaxed structure when running ensemble calculation with BEEF-vdW functional"
         assert input_dft == 'BEEF-vdW', "input_dft must be 'BEEF-vdW' when running ensemble calculation"
 
-    disk_io = 'none'
+    disk_io = disk_io or 'none'
 
     # assemble the pseudopotentials dict from the list of elements and pseudopotentials
     pseudo_dir = var.OTHER_GLOBAL_VARIABLES["PSEUDO_DIR"]

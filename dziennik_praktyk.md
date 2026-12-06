@@ -242,6 +242,28 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
 
 ---
 
+### Krok 12 — Poprawki wszystkich błędów wykrytych w Eksperymencie 02 (`Act` bez `anyOf`, retry schematu, ścisły zakres kroków `DFT_Agent`, `disk_io`) (branch `test-changes`)
+* **Dlaczego?**  
+  Eksperyment 02 potwierdził eliminację halucynacji `Supervisor` oraz poprawne zliczanie tokenów i izolację folderów, ale ujawnił 4 konkretne problemy:
+  1. **Błąd blokujący `400 json_validate_failed`:** zagnieżdżona unia `Union[Plan, Response, ReadFiles]` (`anyOf`) oraz kolizja nazwy klasy `Response` z polem `response` doprowadziły do podwójnego zagnieżdżenia JSON `{"action": {"response": {"response": "..."}}}` odrzuconego przez Groq.
+  2. **Ostrzeżenie `PydanticSerializationUnexpectedValue`:** pochodziło z domyślnego `method="json_schema"` w `langchain-openai` (`completions.parse()` i `ParsedChatCompletion`).
+  3. **Wykonywanie wielu kroków naraz przez `DFT_Agent` (*scope creep*):** w jednej turze zamiast samego kroku 1 (`Create Li BCC structure`) wykonał od razu kroki 1–3, bo prompt systemowy w `<Objective>` sugerował generowanie skryptu QE na każdej turze, a `worker_agent_node` pokazywał pełny cel bez jawnego wskazania kroków odłożonych na kolejne tury.
+  4. **Ciche nadpisywanie `disk_io` w `write_QE_script_w_ASE`:** `DFT_Agent` podawał `disk_io='low'`, ale narzędzie bezwarunkowo podmieniało wartość na `'none'`.
+* **Zaimplementowane zmiany w kodzie (przy wsparciu agenta AI):**
+  1. **`src/planNexe2.py`:**
+     * Zastąpiłam zagnieżdżone `Union[Plan, Response, ReadFiles]` (`anyOf`) płaskim schematem **`Act`** (i terminalnym **`FinalAct`**) z jawnym dyskryminatorem `action_type: Literal["plan", "read_files", "response"]` oraz płaskimi polami bez `Optional`/`null` (`steps`, `filenames`, `canvas_keys`, `reason`, `response_text`). Cały JSON Schema zawiera teraz **0 wystąpień `anyOf`**, a pole `response_text` eliminuje kolizję nazw. W `myStep` zawęziłam `agent` do `Literal["DFT_Agent", "HPC_Agent"]`.
+     * Przełączyłam `with_structured_output(..., method="function_calling", include_raw=True)` — jest wspierane szerzej na serwerach OpenAI-compatible (Groq/Ollama/vLLM), zachowuje `usage_metadata` i eliminuje `completions.parse()` (a tym samym ostrzeżenie `PydanticSerializationUnexpectedValue`).
+     * Dodałam `_validate_supervisor_action` oraz `_invoke_supervisor_with_retry` (`MAX_SUPERVISOR_SCHEMA_RETRIES = 2`), dzięki czemu przejściowy błąd `BadRequestError` lub puste pole wymagane (np. puste `steps` / `response_text`) skutkuje kontrolowaną powtórką z komunikatem korygującym i zapisem tokenów zamiast przerwania całej sesji.
+     * Przebudowałam prompt w `worker_agent_node`: agent dostaje wyraźnie wyodrębniony **jeden krok (`YOUR SINGLE ASSIGNED STEP FOR THIS TURN`)**, jawną listę kroków przyszłych (`Deferred future steps reserved for LATER turns (DO NOT perform any of these now)`), twardą regułę `STRICT SCOPE RULE`, a pełne zapytanie użytkownika jest oznaczone wyłącznie jako referencja parametrów.
+     * Zaktualizowałam `supervisor_prompt`, aby odwoływał się bezpośrednio do płaskich pól `action_type` (`"read_files"`, `"plan"`, `"response"`) i `response_text`.
+  2. **`src/prompt.py`:** poprawiłam `<Objective>`, `<Role>` oraz punkty 4, 7 i 8 w `dft_agent_prompt`, usuwając sprzeczność sugerującą generowanie skryptu QE w każdej turze (agent ma kończyć i zwracać `Intermediate Answer` od razu po wykonaniu pojedynczego przydzielonego kroku) oraz poprawiłam drobne literówki.
+  3. **`src/tools.py`:** w `write_QE_script_w_ASE` zamieniłam bezwarunkowe `disk_io = 'none'` na `disk_io = disk_io or 'none'`, dzięki czemu narzędzie respektuje wartość `disk_io` przekazaną przez agenta.
+* **Wynik weryfikacji:**
+  * `py_compile` przeszedł bez błędów na wszystkich 8 plikach; `Act` i `FinalAct` mają **0 `anyOf`** w JSON Schema; `create_planning_graph` kompiluje się czysto.
+  * Testy offline potwierdziły: respektowanie `disk_io='low'` w `Li_bcc_scfs.pwi`, pełne odzyskiwanie po błędach (`BadRequestError` + pusty `response_text`) w `_invoke_supervisor_with_retry` z poprawnym zliczaniem tokenów oraz poprawne formatowanie jednostopniowego promptu w `worker_agent_node`.
+
+---
+
 ## 3. Załączniki — raporty z eksperymentów
 
 1. [Experiment 01 — First DREAMS Dry Run (Groq, `openai/gpt-oss-120b`)](experiments/01_dry_run_groq.md) — weryfikacja pętli Plan-and-Execute (`testMessage`) bez HPC i Quantum ESPRESSO.

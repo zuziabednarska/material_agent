@@ -6,15 +6,18 @@ Graph topology::
 
 Key components:
     * ``Supervisor`` (:func:`supervisor_chain_node`): maintains and updates the
-      step-by-step :class:`Plan` using structured output (:class:`Act`) with
-      ``include_raw=True`` so its LLM token usage is tracked alongside workers.
-      On every turn, ``Supervisor`` receives a live read-only snapshot of
+      step-by-step plan using a flat, union-free structured-output schema
+      (:class:`Act` / :class:`FinalAct`, bound via ``method="function_calling"``
+      with ``include_raw=True``) so its LLM token usage is tracked alongside
+      workers without JSON-schema ``anyOf`` ambiguity. On every turn,
+      ``Supervisor`` receives a live read-only snapshot of
       :data:`src.myCANVAS.CANVAS` and the working directory file list, and can
       inspect real artifact files (e.g., ``.pwi``, ``.pwo``, ``.xyz``) or full
-      ``CANVAS`` entries via the bounded :class:`ReadFiles` action before
-      updating the plan or emitting a grounded final :class:`Response`.
+      ``CANVAS`` entries via ``action_type="read_files"`` before updating the
+      plan or emitting a grounded final response.
     * ``DFT_Agent`` & ``HPC_Agent`` (:func:`worker_agent_node`): LangGraph ReAct
-      agents bound to domain-specific tools from :mod:`src.tools`.
+      agents bound to domain-specific tools from :mod:`src.tools`, strictly
+      scoped to execute only the single assigned step per turn.
     * Cooperative pause/resume via ``<WORKING_DIRECTORY>/status.txt`` (``run`` vs
       ``stop``) and optional transcript logging to ``<WORKING_DIRECTORY>/his.txt``.
 
@@ -26,11 +29,12 @@ Note:
 
 import functools
 import time
-from typing import List, TypedDict, Union
+from typing import List, Literal, TypedDict
 
 from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import create_react_agent
+from openai import BadRequestError
 from pydantic import BaseModel, Field
 
 from src import var
@@ -68,14 +72,15 @@ from src.utils import (
 members = ["DFT_Agent", "HPC_Agent"]
 OPTIONS = members
 MAX_SUPERVISOR_INSPECT_ROUNDS = 3
+MAX_SUPERVISOR_SCHEMA_RETRIES = 2
 
 
 class myStep(BaseModel):
-    """Step in the plan."""
+    """Single atomic step in the execution plan."""
 
-    step: str = Field(description="Step to perform.")
-    agent: str = Field(
-        description=f"Agent to perform the step. Should be one of {members}."
+    step: str = Field(description="Single atomic step to perform.")
+    agent: Literal["DFT_Agent", "HPC_Agent"] = Field(
+        description=f"Agent to perform the step. Must be one of {members}."
     )
 
 
@@ -88,74 +93,66 @@ class PlanExecute(TypedDict):
     next: str
 
 
-class Plan(BaseModel):
-    """Plan to follow in future."""
+class Act(BaseModel):
+    """Flat Supervisor decision schema: inspect files/CANVAS, update the plan, or return the final response."""
 
-    steps: List[myStep] = Field(
+    action_type: Literal["plan", "read_files", "response"] = Field(
         description=(
-            f"Steps to follow in future. Each step has (step, agent). "
-            f"agent can only be chosen from {members}."
+            "Action to perform: 'read_files' to inspect real artifact files in the working "
+            "directory or truncated CANVAS entries, 'plan' to assign remaining worker steps, "
+            "or 'response' to finish and return a grounded final answer."
         )
     )
-
-
-class ReadFiles(BaseModel):
-    """Read real artifact files or full CANVAS entries before deciding Plan or Response."""
-
+    steps: List[myStep] = Field(
+        default_factory=list,
+        description="Remaining atomic (step, agent) tasks. Populate ONLY when action_type == 'plan'.",
+    )
     filenames: List[str] = Field(
         default_factory=list,
         description=(
-            "Relative file paths inside the working directory to read "
-            "(e.g., ['Li_bcc_scfs.pwi'] or ['job.pwo'])."
+            "Relative artifact filenames inside the working directory to read "
+            "(e.g., ['Li_bcc_scfs.pwi']). Populate ONLY when action_type == 'read_files'."
         ),
     )
     canvas_keys: List[str] = Field(
         default_factory=list,
-        description="Optional CANVAS keys to read in full if truncated in the snapshot.",
+        description="Optional CANVAS keys to read in full if truncated. Populate ONLY when action_type == 'read_files'.",
     )
     reason: str = Field(
-        description="Brief reason why these files or CANVAS entries need to be inspected."
+        default="",
+        description="Brief reason why files/CANVAS need inspection. Populate ONLY when action_type == 'read_files'.",
     )
-
-
-class Response(BaseModel):
-    """End everything and return a grounded final response to the user."""
-
-    response: str = Field(
+    response_text: str = Field(
+        default="",
         description=(
-            "Final response to the user, strictly grounded in verified CANVAS data, "
-            "past_steps, and inspected files from disk."
-        )
-    )
-
-
-class Act(BaseModel):
-    """Action to perform."""
-
-    action: Union[Plan, Response, ReadFiles] = Field(
-        description=(
-            "Action to perform. Use ReadFiles to inspect actual artifact files in the working "
-            "directory (or truncated CANVAS entries) before planning, reflecting, or presenting "
-            "file contents in the final Response. Use Plan if further worker steps are needed. "
-            "Use Response only when all requested work is complete and verified."
-        )
+            "Final user-facing response strictly grounded in CANVAS, past_steps, and "
+            "inspected files from disk. Populate ONLY when action_type == 'response'."
+        ),
     )
 
 
 class FinalAct(BaseModel):
-    """Terminal decision schema used once the inspection round budget is exhausted."""
+    """Flat terminal decision schema used once the file-inspection budget is exhausted."""
 
-    action: Union[Plan, Response] = Field(
+    action_type: Literal["plan", "response"] = Field(
         description=(
-            "Action to perform. Inspection budget for this turn is exhausted; choose Plan "
-            "if further worker steps are needed, or Response to finish based on verified data."
+            "Inspection budget for this turn is exhausted. Choose 'plan' if further "
+            "worker steps are needed, or 'response' to finish using verified data."
         )
+    )
+    steps: List[myStep] = Field(
+        default_factory=list,
+        description="Remaining atomic (step, agent) tasks. Populate ONLY when action_type == 'plan'.",
+    )
+    response_text: str = Field(
+        default="",
+        description="Final grounded response to the user. Populate ONLY when action_type == 'response'.",
     )
 
 
 teamCapability = """
 <DFT Agent>:
-    - Create intial structure of the system
+    - Create initial structure of the system
     - Find pseudopotential
     - Write initial script
     - generate convergence test input files
@@ -168,7 +165,7 @@ teamCapability = """
     - Calculate formation energy
 <HPC Agent>:
     - find job list from the job list file
-    - Add resource suggestion base on the DFT input file
+    - Add resource suggestion based on the DFT input file
     - Submit job to HPC and report back once all jobs are done
 """
 
@@ -236,22 +233,79 @@ def _extract_supervisor_output(result, name: str):
     return result
 
 
+def _validate_supervisor_action(output) -> None:
+    """Semantically validate a parsed flat :class:`Act` or :class:`FinalAct` instance."""
+    action_type = getattr(output, "action_type", None)
+    if action_type == "plan":
+        if not getattr(output, "steps", None):
+            raise ValueError("action_type='plan' requires a non-empty 'steps' list.")
+    elif action_type == "response":
+        if not (getattr(output, "response_text", "") or "").strip():
+            raise ValueError("action_type='response' requires a non-empty 'response_text' string.")
+    elif action_type == "read_files":
+        if not getattr(output, "filenames", None) and not getattr(output, "canvas_keys", None):
+            raise ValueError(
+                "action_type='read_files' requires at least one entry in 'filenames' or 'canvas_keys'."
+            )
+    else:
+        raise ValueError(f"Unsupported Supervisor action_type: {action_type!r}")
+
+
+def _invoke_supervisor_with_retry(active_chain, invoke_input: dict, name: str):
+    """Invoke ``active_chain`` with bounded retries on schema/validation errors."""
+    last_error = None
+    current_input = dict(invoke_input)
+
+    for attempt in range(MAX_SUPERVISOR_SCHEMA_RETRIES + 1):
+        try:
+            result = active_chain.invoke(current_input)
+            output = _extract_supervisor_output(result, name=name)
+            _validate_supervisor_action(output)
+            return output
+        except (BadRequestError, ValueError) as exc:
+            last_error = exc
+            retry_msg = (
+                f"[Supervisor schema retry {attempt + 1}/{MAX_SUPERVISOR_SCHEMA_RETRIES}] "
+                f"Validation failed: {exc}"
+            )
+            print(retry_msg)
+            if var.my_SAVE_DIALOGUE and var.my_WORKING_DIRECTORY:
+                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                    f.write(retry_msg + "\n")
+            if attempt >= MAX_SUPERVISOR_SCHEMA_RETRIES:
+                raise
+            current_input = {
+                **current_input,
+                "inspected_files": (
+                    current_input["inspected_files"]
+                    + "\n\n[Format Correction: Your previous tool call failed schema validation "
+                    f"({exc}). Return a flat Act tool call with action_type='plan' (non-empty steps), "
+                    "action_type='read_files' (non-empty filenames or canvas_keys), or "
+                    "action_type='response' (non-empty response_text).]"
+                ),
+            }
+
+    raise ValueError(f"Supervisor failed after retries: {last_error}")
+
+
 def supervisor_chain_node(state, chain, name, final_chain=None):
     """Execute the Supervisor node with live workspace grounding and bounded file inspection.
 
     Checks ``<WORKING_DIRECTORY>/status.txt`` before invoking ``chain``, pauses
     (polling every 5s) while its content equals ``"stop"``, injects a live
     read-only snapshot of :data:`src.myCANVAS.CANVAS` and the working directory
-    file list, and executes any :class:`ReadFiles` requests locally (up to
-    :data:`MAX_SUPERVISOR_INSPECT_ROUNDS` rounds) before returning a :class:`Plan`
-    or grounded final :class:`Response`. Records token usage for every LLM call.
+    file list, and executes any ``action_type="read_files"`` requests locally
+    (up to :data:`MAX_SUPERVISOR_INSPECT_ROUNDS` rounds) before returning a plan
+    or grounded final response. Records token usage for every LLM call and
+    retries transient schema errors up to :data:`MAX_SUPERVISOR_SCHEMA_RETRIES`
+    times.
 
     Args:
         state (PlanExecute): Current graph state (``input``, ``plan``, ``past_steps``).
         chain: Runnable chain producing ``{"raw": AIMessage, "parsed": Act, "parsing_error": ...}``
             (or a direct :class:`Act` instance).
         name (str): Display name of the supervisor node.
-        final_chain: Optional fallback runnable bound to :class:`FinalAct` (no ``ReadFiles``)
+        final_chain: Optional fallback runnable bound to :class:`FinalAct` (no ``read_files``)
             used if the inspection round budget is reached.
 
     Returns:
@@ -293,7 +347,7 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
         if is_final_round:
             inspected_files_str += (
                 "\n\n[Note: Inspection round limit reached for this turn. "
-                "You must now return either Plan or Response using the verified data above.]"
+                "You must now choose action_type='plan' or action_type='response' using the verified data above.]"
             )
 
         invoke_input = {
@@ -304,32 +358,24 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
         }
 
         active_chain = final_chain if (is_final_round and final_chain is not None) else chain
-        result = active_chain.invoke(invoke_input)
-        output = _extract_supervisor_output(result, name=name)
+        output = _invoke_supervisor_with_retry(active_chain, invoke_input, name=name)
 
-        if isinstance(output.action, ReadFiles):
+        if output.action_type == "read_files":
             if is_final_round:
                 raise ValueError(
-                    "Supervisor exceeded maximum file-inspection rounds without returning Plan or Response."
+                    "Supervisor exceeded maximum file-inspection rounds without returning plan or response."
                 )
 
-            req_files = list(output.action.filenames or [])
-            req_keys = list(output.action.canvas_keys or [])
+            req_files = list(output.filenames or [])
+            req_keys = list(output.canvas_keys or [])
             inspect_log = (
                 f"[Supervisor ReadFiles round {round_idx + 1}/{MAX_SUPERVISOR_INSPECT_ROUNDS}] "
-                f"reason={output.action.reason!r}, filenames={req_files}, canvas_keys={req_keys}"
+                f"reason={output.reason!r}, filenames={req_files}, canvas_keys={req_keys}"
             )
             print(inspect_log)
             if var.my_SAVE_DIALOGUE:
                 with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
                     f.write(inspect_log + "\n")
-
-            if not req_files and not req_keys:
-                inspected_sections.append(
-                    "[ReadFiles notice: No filenames or canvas_keys were provided. "
-                    "Specify files from Working Directory Files or return Plan/Response.]"
-                )
-                continue
 
             for fname in req_files:
                 if fname in seen_files:
@@ -356,23 +402,21 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
                         f.write(section + "\n")
             continue
 
-        if isinstance(output.action, Response):
-            return {"response": output.action.response, "next": "FINISH"}
+        if output.action_type == "response":
+            return {"response": output.response_text, "next": "FINISH"}
 
-        if not output.action.steps:
-            raise ValueError("Supervisor returned an empty Plan with no steps.")
-        return {"plan": output.action.steps, "next": output.action.steps[0].agent}
+        return {"plan": output.steps, "next": output.steps[0].agent}
 
-    raise ValueError("Supervisor failed to produce a Plan or Response.")
+    raise ValueError("Supervisor failed to produce a plan or response.")
 
 
 def worker_agent_node(state, agent, name, past_steps_list):
-    """Execute the first pending plan step using a ReAct worker agent.
+    """Execute ONLY the first pending plan step using a ReAct worker agent.
 
-    Honors the ``status.txt`` pause mechanism, formats the step prompt with
-    ``past_steps_list`` and the overall objective, streams tool/LLM responses
-    (logging each streamed chunk once), and appends a summary :class:`myStep`
-    to ``past_steps_list``.
+    Honors the ``status.txt`` pause mechanism, formats a tightly scoped single-step
+    prompt (explicitly listing deferred future steps that must NOT be started in
+    this turn), streams tool/LLM responses (logging each streamed chunk once),
+    and appends a summary :class:`myStep` to ``past_steps_list``.
 
     Args:
         state (PlanExecute): Current graph state containing the remaining ``plan``.
@@ -403,16 +447,33 @@ def worker_agent_node(state, agent, name, past_steps_list):
         with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
             f.write(plan_str)
             f.write("\n")
+
     task = plan[0]
-    old_tasks_string = "\n".join(f"{i+1}. {step.agent}: {step.step}" for i, step in enumerate(past_steps_list))
-    task_formatted = f"""
-Here are what has been done so far:
+    future_steps = plan[1:]
+    old_tasks_string = (
+        "\n".join(f"{i+1}. {step.agent}: {step.step}" for i, step in enumerate(past_steps_list))
+        or "(none yet)"
+    )
+    future_steps_string = (
+        "\n".join(f"- {step.agent}: {step.step}" for step in future_steps)
+        or "(none — this is the final planned step)"
+    )
+    task_formatted = f"""Completed steps so far:
 {old_tasks_string}
 
-Here is the overall objective:
-{state["input"]}
+YOUR SINGLE ASSIGNED STEP FOR THIS TURN:
+{task.step}
 
-Now, you are tasked with: {task}. Please only do this task! Do not do anything else!
+Deferred future steps reserved for LATER turns (DO NOT perform any of these now):
+{future_steps_string}
+
+Background user request (reference only — do NOT complete the whole request in this turn):
+{state["input"].strip()}
+
+STRICT SCOPE RULE:
+- Perform ONLY the single assigned step above ("{task.step}").
+- Do NOT perform any of the deferred future steps listed above.
+- Record the output of this single step on CANVAS if applicable, then STOP immediately and reply with a single sentence starting with "Intermediate Answer: ...".
 """
 
     print(task_formatted)
@@ -444,11 +505,11 @@ def create_planning_graph(config: dict) -> StateGraph:
     """Build and compile the DREAMS Plan-and-Execute LangGraph workflow.
 
     Initializes ``status.txt`` to ``"run"``, instantiates the supervisor and worker
-    LLMs, configures ``Supervisor`` with structured output (:class:`Act` /
-    :class:`FinalAct`) plus live ``CANVAS``/file grounding and bounded
-    :class:`ReadFiles` inspection, binds ``DFT_Agent`` (17 tools) and ``HPC_Agent``
-    (5 tools), wires edges so workers always report back to ``Supervisor``, and
-    compiles the graph.
+    LLMs, configures ``Supervisor`` with flat structured output (:class:`Act` /
+    :class:`FinalAct`, ``method="function_calling"``, ``include_raw=True``) plus
+    live ``CANVAS``/file grounding and bounded ``read_files`` inspection, binds
+    ``DFT_Agent`` (17 tools) and ``HPC_Agent`` (5 tools), wires edges so workers
+    always report back to ``Supervisor``, and compiles the graph.
 
     Args:
         config (dict): Configuration dictionary loaded via :func:`src.utils.load_config`.
@@ -470,11 +531,14 @@ def create_planning_graph(config: dict) -> StateGraph:
 <Role>
     You are a scientist supervisor tasked with managing a conversation for scientific computing between the following workers: {members}. You don't have to use all the members, nor all the capabilities of the members.
 <Objective>
-    Given the user request and the current workspace state below, decide whether to inspect real files on disk (ReadFiles), assign/update the next worker steps (Plan), or return the final verified answer (Response).
+    Given the user request and the current workspace state below, emit a flat Act tool call choosing one of:
+    - action_type="read_files" (with `filenames` and/or `canvas_keys` and `reason`) to inspect real files on disk or full CANVAS entries,
+    - action_type="plan" (with non-empty `steps`) to assign or update the remaining worker steps,
+    - action_type="response" (with non-empty `response_text`) to end the workflow and return the final verified answer.
 <Instructions>:
     1.  If the plan is empty, come up with a simple, high-level plan based on the capability of the team listed here: {teamCapability} and the restrictions listed here: {teamRestriction}
         You don't have to use all the members, nor all the capabilities of the members.
-        This plan should involve individual tasks that, if executed correctly, will yield the correct answer. Do not add any superfluous steps.
+        This plan should involve individual atomic tasks that, if executed correctly, will yield the correct answer. Do not add any superfluous steps.
         The result of the final step should be the final answer. Make sure that each step has all the information needed - do not skip steps.
 
         Running ensemble calculation with BEEF-vdW functional and analyzing the result can give you uncertainty information.
@@ -486,16 +550,16 @@ def create_planning_graph(config: dict) -> StateGraph:
 
         If the plan is not empty, update the plan based on the objective, past steps, current CANVAS state, and generated files.
         Only include steps that still NEED to be done. Do not return previously completed steps as part of the plan.
-    2.  Each step in Plan must assign agent strictly from: {OPTIONS}.
-    3.  Use the live CANVAS State and Working Directory Files below to verify what the workers actually produced. When you need to check or report the exact contents of a generated file (such as a `.pwi` input script, `.xyz` structure, `.pwo` output, or data file), choose the `ReadFiles` action with the exact filename(s) from Working Directory Files.
-    4.  If your end result is different from your expectation, reflect scientifically using the CANVAS state and by inspecting relevant `.pwi`/`.pwo` files via `ReadFiles`, list possible reasons, adjust your plan accordingly, and eliminate possible causes one by one.
+    2.  Each step in `steps` must assign `agent` strictly from: {OPTIONS}.
+    3.  Use the live CANVAS State and Working Directory Files below to verify what the workers actually produced. When you need to check or report the exact contents of a generated file (such as a `.pwi` input script, `.xyz` structure, `.pwo` output, or data file), choose `action_type="read_files"` with the exact filename(s) from Working Directory Files.
+    4.  If your end result is different from your expectation, reflect scientifically using the CANVAS state and by inspecting relevant `.pwi`/`.pwo` files via `action_type="read_files"`, list possible reasons, adjust your plan accordingly, and eliminate possible causes one by one.
         Do not stop until the end result is within the user-specified margin of error, or you have tried everything you can think of. Only if the user did not specify a margin of error can you judge by yourself.
 <Requirements>:
     1.  Do not generate convergence test for all systems and all configurations.
     2.  Please only generate one batch of convergence test for the most complicated system using the most complicated configuration.
     3.  STRICT ANTI-HALLUCINATION RULE: NEVER fabricate, guess, or reconstruct from memory the contents of any generated file (`.pwi`, `.pwo`, `.xyz`, `.csv`, etc.) or any numerical parameter (`ibrav`, `celldm`, lattice vectors, k-points, pseudopotentials, energies).
-    4.  Before issuing a final `Response` that presents, summarizes, or quotes any generated script, structure, or calculation output, ALWAYS call `ReadFiles` first to read the actual file(s) from disk (unless their exact content is already shown under `<Inspected Files>` below).
-    5.  In your final `Response`, report only verified facts from `<CANVAS State>`, `<Past Steps>`, and `<Inspected Files>`, including the exact path(s) of the generated file(s) in the working directory.
+    4.  Before issuing `action_type="response"` that presents, summarizes, or quotes any generated script, structure, or calculation output, ALWAYS call `action_type="read_files"` first to read the actual file(s) from disk (unless their exact content is already shown under `<Inspected Files>` below).
+    5.  In `response_text`, report only verified facts from `<CANVAS State>`, `<Past Steps>`, and `<Inspected Files>`, including the exact path(s) of the generated file(s) in the working directory.
 
 <Current State>
 User Objective:
@@ -518,9 +582,13 @@ Past Steps:
         """
     )
 
-    # System Supervisor with structured output (include_raw=True preserves usage_metadata)
-    supervisor_chain = supervisor_prompt | llm.with_structured_output(Act, include_raw=True)
-    supervisor_final_chain = supervisor_prompt | llm.with_structured_output(FinalAct, include_raw=True)
+    # System Supervisor with flat function-calling structured output (avoids anyOf & preserves usage_metadata)
+    supervisor_chain = supervisor_prompt | llm.with_structured_output(
+        Act, method="function_calling", include_raw=True
+    )
+    supervisor_final_chain = supervisor_prompt | llm.with_structured_output(
+        FinalAct, method="function_calling", include_raw=True
+    )
     supervisor_agent = functools.partial(
         supervisor_chain_node,
         chain=supervisor_chain,

@@ -231,6 +231,18 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
 
 ---
 
+### Krok 11 — Eksperyment 02: weryfikacja na żywo po poprawkach (`Supervisor`, tokeny, osobne foldery) na branchu `test-changes`
+* **Cel:** Powtórzenie bazowego testu `testMessage` (Groq, `openai/gpt-oss-120b`, `temperature=0.0`, `./pseudos_dummy/Li_pbe.UPF`) w celu weryfikacji zmian z Kroków 7–10 na branchu `test-changes` (`72b6f36`).
+* **Najważniejsze obserwacje (wynik: częściowy sukces / błąd schematu na ostatnim kroku, `exit code 1`):**
+  * **Osobny folder i kompletne logi:** uruchomienie automatycznie utworzyło `runs/2026-12-06_20-42-58_testMessage_gpt-oss-120b/` (bez usuwania Eksperymentu 01) i zapisało tam `run_metadata.json`, `agent_stream.log`, `his.txt`, `token_usage.json`, `Li-bcc.xyz` oraz `Li_bcc_scfs.pwi` — nawet mimo błędu na samym końcu (zadziałał blok `try ... finally`).
+  * **Pełna telemetria bez duplikatów:** zliczono łącznie **8 wywołań LLM** (`Supervisor`: 2 wywołania = `3 744` in / `814` out; `DFT_Agent`: 6 wywołań = `22 328` in / `1 094` out; razem `26 072` in / `1 908` out / `27 980` total, czas `174.53 s`), **zero podwójnych wpisów** w `his.txt`.
+  * **Halucynacje `Supervisor` wyeliminowane:** `Supervisor` sam wywołał `ReadFiles(filenames=['Li_bcc_scfs.pwi'])`, wczytał prawdziwy plik z dysku i przygotował **w 100% wierną odpowiedź końcową** (`ibrav = 0`, `nat = 2`, `3.49 Å`, `K_POINTS 19 19 19`, `Li_pbe.UPF`).
+  * **Nowo wykryty błąd do poprawy:** ostatnie wywołanie `Supervisor` zostało odrzucone przez walidator JSON Schema po stronie Groq (`400 BadRequestError: json_validate_failed`), ponieważ niejednoznaczna unia `Union[Plan, Response, ReadFiles]` (`anyOf`) + zbieżność nazw `Response.response` skłoniła model do podwójnego zagnieżdżenia `{"action": {"response": {"response": "..."}}}`. Rozwiązaniem będzie spłaszczenie schematu `Act` do płaskiego obiektu z jawnym polem `action_type: Literal["plan", "read_files", "response"]` i nazwą `response_text`.
+* **Szczegółowy raport (po angielsku):** → [Experiment 02 — Post-Refactor Verification (Groq, `openai/gpt-oss-120b`)](experiments/02_grounded_supervisor_groq.md)
+
+---
+
 ## 3. Załączniki — raporty z eksperymentów
 
 1. [Experiment 01 — First DREAMS Dry Run (Groq, `openai/gpt-oss-120b`)](experiments/01_dry_run_groq.md) — weryfikacja pętli Plan-and-Execute (`testMessage`) bez HPC i Quantum ESPRESSO.
+2. [Experiment 02 — Post-Refactor Verification: Grounded `Supervisor`, Full Token Telemetry & Isolated Run Folders (Groq, `openai/gpt-oss-120b`)](experiments/02_grounded_supervisor_groq.md) — powtórzenie `testMessage` po Krokach 7–10; potwierdzenie braku halucynacji (`ReadFiles`), pełnego zliczania tokenów i izolowanych folderów oraz diagnoza błędu schematu `anyOf` (`400 json_validate_failed`).

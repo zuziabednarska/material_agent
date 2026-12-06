@@ -14,14 +14,16 @@
 #
 # All agents (Supervisor, DFT_Agent, HPC_Agent, Convergence_Helper) share LLM_MODEL.
 LLM_PROVIDER: 'ollama'
-LLM_MODEL: 'qwen3-14b-16k'
+LLM_MODEL: 'gpt-oss-20b-16k'
 LLM_BASE_URL: 'http://localhost:11434/v1'
 LLM_API_KEY: ''
 LLM_TEMPERATURE: 0.0
-LLM_MAX_RETRIES: 4
-# Optional: 'none' disables Qwen3 <think> chains (prevents greedy temp=0.0 loops & speeds up inference 5-10x)
-LLM_REASONING_EFFORT: 'none'
-LLM_TIMEOUT: 180
+LLM_MAX_RETRIES: 2
+# Reasoning effort at temperature=0.0:
+# - 'none' for Qwen3 models (disables <think> loops)
+# - 'low' for gpt-oss:20b (prevents greedy temp=0.0 Harmony analysis loops; 'low'|'medium'|'high')
+LLM_REASONING_EFFORT: 'low'
+LLM_TIMEOUT: 120
 
 # Prompt/task selector ('testMessage' runs the standard dry run without HPC/QE)
 TASK_NAME: 'testMessage'

@@ -29,8 +29,10 @@ Note:
 """
 
 import functools
+import os
+import re
 import time
-from typing import List, Literal, TypedDict
+from typing import List, Literal, Optional, Set, TypedDict
 
 from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import END, START, StateGraph
@@ -75,6 +77,10 @@ OPTIONS = members
 MAX_SUPERVISOR_INSPECT_ROUNDS = 3
 MAX_SUPERVISOR_SCHEMA_RETRIES = 2
 MAX_WORKER_TOOL_RETRIES = 2
+_ARTIFACT_FILENAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_./-]*\.(?:pwi|pwo|xyz|traj))(?![A-Za-z0-9_.-])",
+    re.IGNORECASE,
+)
 
 
 class myStep(BaseModel):
@@ -235,15 +241,63 @@ def _extract_supervisor_output(result, name: str):
     return result
 
 
-def _validate_supervisor_action(output) -> None:
-    """Semantically validate a parsed flat :class:`Act` or :class:`FinalAct` instance."""
+def _format_steps_for_prompt(steps: List[myStep], empty_label: str) -> str:
+    """Render a list of :class:`myStep` objects as clean numbered lines for LLM prompts."""
+    if not steps:
+        return empty_label
+    return "\n".join(f"{i + 1}. [{step.agent}] {step.step}" for i, step in enumerate(steps))
+
+
+def _validate_supervisor_action(
+    output,
+    working_dir: Optional[str] = None,
+    seen_files: Optional[Set[str]] = None,
+    allow_read_files: bool = True,
+) -> None:
+    """Semantically validate a parsed flat :class:`Act` or :class:`FinalAct` instance
+    and enforce workspace file grounding on final responses."""
     action_type = getattr(output, "action_type", None)
     if action_type == "plan":
         if not getattr(output, "steps", None):
             raise ValueError("action_type='plan' requires a non-empty 'steps' list.")
     elif action_type == "response":
-        if not (getattr(output, "response_text", "") or "").strip():
+        response_text = (getattr(output, "response_text", "") or "").strip()
+        if not response_text:
             raise ValueError("action_type='response' requires a non-empty 'response_text' string.")
+        if working_dir and os.path.isdir(working_dir):
+            mentioned = _ARTIFACT_FILENAME_RE.findall(response_text)
+            missing = []
+            uninspected = []
+            seen_basenames = {os.path.basename(f) for f in (seen_files or set())}
+            for raw_name in mentioned:
+                norm_name = raw_name.lstrip("./")
+                base_name = os.path.basename(norm_name)
+                exists_direct = os.path.isfile(os.path.join(working_dir, norm_name))
+                exists_base = os.path.isfile(os.path.join(working_dir, base_name))
+                if not exists_direct and not exists_base:
+                    if raw_name not in missing:
+                        missing.append(raw_name)
+                elif allow_read_files and base_name.lower().endswith((".pwi", ".pwo")):
+                    if base_name not in seen_basenames and norm_name not in (seen_files or set()):
+                        if base_name not in uninspected:
+                            uninspected.append(base_name)
+            if missing:
+                actual_files = sorted(
+                    f for f in os.listdir(working_dir)
+                    if os.path.isfile(os.path.join(working_dir, f))
+                    and f not in {"status.txt", "his.txt", "agent_stream.log", "run_metadata.json", "token_usage.json", "resource_suggestions.db", "canvas.pickle", "canvas.pickle.txt"}
+                )
+                raise ValueError(
+                    f"Grounding error: response_text claims file(s) {missing} exist, "
+                    f"but they are NOT present in the working directory (actual artifact files: {actual_files}). "
+                    "Do NOT claim a file was created unless it exists in <Working Directory Files>; "
+                    "choose action_type='plan' to have a worker create it."
+                )
+            if uninspected:
+                raise ValueError(
+                    f"Grounding error: response_text cites {uninspected}, which you have not inspected yet. "
+                    f"Call action_type='read_files' with filenames={uninspected} before returning action_type='response'."
+                )
     elif action_type == "read_files":
         if not getattr(output, "filenames", None) and not getattr(output, "canvas_keys", None):
             raise ValueError(
@@ -253,8 +307,15 @@ def _validate_supervisor_action(output) -> None:
         raise ValueError(f"Unsupported Supervisor action_type: {action_type!r}")
 
 
-def _invoke_supervisor_with_retry(active_chain, invoke_input: dict, name: str):
-    """Invoke ``active_chain`` with bounded retries on schema/validation errors."""
+def _invoke_supervisor_with_retry(
+    active_chain,
+    invoke_input: dict,
+    name: str,
+    working_dir: Optional[str] = None,
+    seen_files: Optional[Set[str]] = None,
+    allow_read_files: bool = True,
+):
+    """Invoke ``active_chain`` with bounded retries on schema/grounding validation errors."""
     last_error = None
     current_input = dict(invoke_input)
     max_attempts = MAX_SUPERVISOR_SCHEMA_RETRIES + 1
@@ -263,7 +324,12 @@ def _invoke_supervisor_with_retry(active_chain, invoke_input: dict, name: str):
         try:
             result = active_chain.invoke(current_input)
             output = _extract_supervisor_output(result, name=name)
-            _validate_supervisor_action(output)
+            _validate_supervisor_action(
+                output,
+                working_dir=working_dir,
+                seen_files=seen_files,
+                allow_read_files=allow_read_files,
+            )
             return output
         except (BadRequestError, ValueError) as exc:
             last_error = exc
@@ -341,6 +407,15 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
     seen_files = set()
     seen_canvas_keys = set()
 
+    formatted_plan = _format_steps_for_prompt(
+        state.get("plan", []),
+        empty_label="(none — either initial turn or all planned steps have been executed)",
+    )
+    formatted_past_steps = _format_steps_for_prompt(
+        state.get("past_steps", []),
+        empty_label="(none yet)",
+    )
+
     for round_idx in range(MAX_SUPERVISOR_INSPECT_ROUNDS + 1):
         if inspected_sections:
             inspected_files_str = "\n\n".join(inspected_sections)
@@ -356,13 +431,22 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
 
         invoke_input = {
             **state,
+            "plan": formatted_plan,
+            "past_steps": formatted_past_steps,
             "canvas_state": canvas_state,
             "working_dir_files": working_dir_files,
             "inspected_files": inspected_files_str,
         }
 
         active_chain = final_chain if (is_final_round and final_chain is not None) else chain
-        output = _invoke_supervisor_with_retry(active_chain, invoke_input, name=name)
+        output = _invoke_supervisor_with_retry(
+            active_chain,
+            invoke_input,
+            name=name,
+            working_dir=var.my_WORKING_DIRECTORY,
+            seen_files=seen_files,
+            allow_read_files=not is_final_round,
+        )
 
         if output.action_type == "read_files":
             if is_final_round:
@@ -525,6 +609,7 @@ STRICT SCOPE RULE:
 
     return {
         "past_steps": past_steps_list,
+        "plan": plan[1:],
     }
 
 
@@ -568,7 +653,7 @@ def create_planning_graph(config: dict) -> StateGraph:
     - action_type="plan" (with non-empty `steps`) to assign or update the remaining worker steps,
     - action_type="response" (with non-empty `response_text`) to end the workflow and return the final verified answer.
 <Instructions>:
-    1.  If the plan is empty, come up with a simple, high-level plan based on the capability of the team listed here: {teamCapability} and the restrictions listed here: {teamRestriction}
+    1.  If both Past Steps and Remaining Unexecuted Plan are empty (initial turn), come up with a simple, high-level plan based on the capability of the team listed here: {teamCapability} and the restrictions listed here: {teamRestriction}
         You don't have to use all the members, nor all the capabilities of the members.
         This plan should involve individual atomic tasks that, if executed correctly, will yield the correct answer. Do not add any superfluous steps.
         The result of the final step should be the final answer. Make sure that each step has all the information needed - do not skip steps.
@@ -581,8 +666,10 @@ def create_planning_graph(config: dict) -> StateGraph:
         !!! If you are going to use BEEF-vdW functional later you need to use BEEF-vdW functional for all earlier calculations !!!
         In the plan, you need to be clear what pseudopotential to use when finding pseudopotentials and what functional to use when generating the input files.
 
-        If the plan is not empty, update the plan based on the objective, past steps, current CANVAS state, and generated files.
-        Only include steps that still NEED to be done. Do not return previously completed steps as part of the plan.
+        On follow-up turns (when Past Steps is NOT empty), the previously assigned step has ALREADY been removed from Remaining Unexecuted Plan.
+        - If Remaining Unexecuted Plan still has steps to do, review Past Steps, CANVAS State, and Working Directory Files, keep/update ONLY the remaining unexecuted steps (never re-add already completed steps unless they failed), and return `action_type="plan"`.
+        - If Remaining Unexecuted Plan is empty and all requested files/results exist in Working Directory Files / CANVAS State, verify the generated file(s) with `action_type="read_files"` and then return `action_type="response"`.
+        - If Remaining Unexecuted Plan is empty but required deliverables are still missing from Working Directory Files, return `action_type="plan"` with the missing step(s).
     2.  Each step in `steps` must assign `agent` strictly from: {OPTIONS}.
     3.  Use the live CANVAS State and Working Directory Files below to verify what the workers actually produced. When you need to check or report the exact contents of a generated file (such as a `.pwi` input script, `.xyz` structure, `.pwo` output, or data file), choose `action_type="read_files"` with the exact filename(s) from Working Directory Files.
     4.  If your end result is different from your expectation, reflect scientifically using the CANVAS state and by inspecting relevant `.pwi`/`.pwo` files via `action_type="read_files"`, list possible reasons, adjust your plan accordingly, and eliminate possible causes one by one.
@@ -598,7 +685,7 @@ def create_planning_graph(config: dict) -> StateGraph:
 User Objective:
 {{input}}
 
-Current Plan:
+Remaining Unexecuted Plan:
 {{plan}}
 
 Past Steps:

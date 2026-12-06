@@ -111,9 +111,12 @@ def init_structure_data(
     os.makedirs(WORKING_DIRECTORY, exist_ok=True)
     atoms = bulk(element, lattice, a=a, b=b, c=c, cubic=True)
 
-    saveDir = os.path.join(WORKING_DIRECTORY, f"{element}-{lattice}.xyz")
+    filename = f"{element}-{lattice}.xyz"
+    saveDir = os.path.join(WORKING_DIRECTORY, filename)
     write(saveDir, atoms)
-    return f"Created atoms saved in {saveDir}"
+    canvas_key = f"{element}_{lattice}_structure"
+    CANVAS.write(canvas_key, filename, overwrite=True)
+    return f"Created atoms saved in {saveDir} (recorded on CANVAS under '{canvas_key}': '{filename}')"
 
 
 @tool

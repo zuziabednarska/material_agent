@@ -1,0 +1,32 @@
+## Local Ollama configuration for DREAMS (no API key required)
+# Setup once:
+#   ollama pull gpt-oss:20b
+#   ollama create gpt-oss-20b-16k -f config/Modelfile.gpt-oss-20b-16k
+#
+# Run with:
+#   python invoke.py --config ollama.yaml
+# or:
+#   DREAMS_CONFIG=ollama.yaml python invoke.py
+#
+# All agents (Supervisor, DFT_Agent, HPC_Agent, Convergence_Helper) share LLM_MODEL.
+# Note: Ollama's OpenAI-compatible /v1/chat/completions endpoint ignores per-request
+# `options.num_ctx`, so we use the zero-overhead `gpt-oss-20b-16k` Modelfile alias
+# (16,384 context window instead of Ollama's default 4,096).
+LLM_PROVIDER: 'ollama'
+LLM_MODEL: 'gpt-oss-20b-16k'
+LLM_BASE_URL: 'http://localhost:11434/v1'
+LLM_API_KEY: ''
+LLM_TEMPERATURE: 0.0
+LLM_MAX_RETRIES: 4
+
+# Prompt/task selector ('testMessage' runs the standard dry run without HPC/QE)
+TASK_NAME: 'testMessage'
+
+# Local dummy pseudopotential directory
+PSEUDO_DIR: './pseudos_dummy'
+
+# Base directory for non-destructive per-run folders
+RUNS_DIR: './runs'
+RUN_NAME: ''
+
+SAVE_DIALOGUE: true

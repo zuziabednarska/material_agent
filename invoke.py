@@ -19,6 +19,7 @@ Execution flow:
 
 import json
 import os
+import sys
 import time
 
 from src import var
@@ -129,8 +130,25 @@ if __name__ == "__main__":
         "userMessage_12": userMessage_12,
     }
 
-    config_file = "local.yaml" if os.path.exists(os.path.join('./config', "local.yaml")) else "default.yaml"
-    config = load_config(os.path.join('./config', config_file))
+    cli_config = None
+    if "--config" in sys.argv:
+        idx = sys.argv.index("--config")
+        if idx + 1 >= len(sys.argv):
+            raise ValueError("Missing path after --config flag.")
+        cli_config = sys.argv[idx + 1]
+
+    config_selector = cli_config or os.environ.get("DREAMS_CONFIG")
+    if config_selector:
+        config_path = (
+            config_selector
+            if os.path.exists(config_selector)
+            else os.path.join("./config", config_selector)
+        )
+        config_file = os.path.basename(config_path)
+    else:
+        config_file = "local.yaml" if os.path.exists(os.path.join('./config', "local.yaml")) else "default.yaml"
+        config_path = os.path.join('./config', config_file)
+    config = load_config(config_path)
     task_name = config.get("TASK_NAME", "testMessage")
     if task_name not in TASKS:
         raise ValueError(f"Unknown TASK_NAME '{task_name}'. Available tasks: {list(TASKS.keys())}")

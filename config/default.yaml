@@ -13,7 +13,12 @@ TASK_NAME: 'testMessage'
 # Pseudopotential directory (safe local default; override in config/local.yaml)
 PSEUDO_DIR: './pseudos_dummy'
 
-# Working directory (safe local subfolder; NEVER set to '.' or home directory!)
-WORKING_DIR: './runs/test_dry_run'
+# Base directory for experiment runs — each execution creates its own timestamped
+# subfolder inside RUNS_DIR and NEVER deletes previous runs.
+# (Legacy key WORKING_DIR is also accepted as a fallback for base directory.)
+RUNS_DIR: './runs'
+
+# Optional custom label appended to the timestamped run folder name (leave empty for auto)
+RUN_NAME: ''
 
 SAVE_DIALOGUE: true

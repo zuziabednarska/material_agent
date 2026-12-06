@@ -3,30 +3,31 @@
 Execution flow:
     1. Loads configuration from ``config/local.yaml`` (if present) or
        ``config/default.yaml`` into ``src.var``.
-    2. Safely resets and initializes ``WORKING_DIRECTORY`` along with the
-       SQLite ``resource_suggestions.db`` database, ``CANVAS`` blackboard,
-       and token usage counters.
+    2. Creates a fresh, unique timestamped run folder inside ``RUNS_DIR``
+       (or legacy ``WORKING_DIR``) without deleting previous experiments, and
+       initializes ``resource_suggestions.db``, ``run_metadata.json``,
+       ``CANVAS``, and token usage counters inside that folder.
     3. Compiles the LangGraph Plan-and-Execute workflow via
        :func:`src.planNexe2.create_planning_graph`.
     4. Streams the selected benchmark/test prompt (``testMessage`` or
        ``userMessage_1``..``userMessage_12``, selected via ``TASK_NAME`` in
-       config, defaulting to ``testMessage``) through the graph, logs all
-       agent transitions to ``./log/agent_stream_<timestamp>.log`` (and
-       optionally ``<WORKING_DIRECTORY>/his.txt`` when ``SAVE_DIALOGUE`` is
-       enabled), and writes an aggregated token/duration report to
-       ``<WORKING_DIRECTORY>/token_usage.json``.
+       config, defaulting to ``testMessage``) through the graph, saving all
+       logs and artifacts inside the run folder (``agent_stream.log``,
+       ``his.txt``, ``token_usage.json``, ``run_metadata.json``, ``CANVAS``
+       files, and generated DFT inputs/outputs).
 """
 
 import json
 import os
-import shutil
 import time
 
 from src import var
 from src.myCANVAS import CANVAS
 from src.planNexe2 import create_planning_graph as create_graph
 from src.utils import (
+    create_run_directory,
     format_token_usage_summary,
+    get_git_metadata,
     initialize_database,
     load_config,
     parse_bool,
@@ -139,43 +140,51 @@ if __name__ == "__main__":
     model_name = config.get("LLM_MODEL")
     print(f"Selected task: {task_name} (provider={provider}, model={model_name})")
 
-    WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
+    runs_base_dir = config.get("RUNS_DIR") or config.get("WORKING_DIR") or "./runs"
+    WORKING_DIRECTORY = create_run_directory(
+        base_dir=runs_base_dir,
+        task_name=task_name,
+        model_name=model_name,
+        run_name=config.get("RUN_NAME"),
+    )
+    var.my_WORKING_DIRECTORY = WORKING_DIRECTORY
+    var.OTHER_GLOBAL_VARIABLES["WORKING_DIR"] = WORKING_DIRECTORY
+
     banner = "##  Working directory: " + WORKING_DIRECTORY + " ##"
     print("#" * len(banner))
     print(banner)
     print("#" * len(banner))
 
-    assert WORKING_DIRECTORY is not None, "Please set the WORKING_DIRECTORY var"
-
     CANVAS.set_working_directory(WORKING_DIRECTORY)
     reset_token_usage()
     os.environ["OMP_NUM_THREADS"] = "1"
 
-    # Safely reset working directory
-    resolved_wd = os.path.abspath(WORKING_DIRECTORY)
-    forbidden_paths = {
-        os.path.abspath(os.sep),
-        os.path.abspath(os.path.expanduser("~")),
-        os.path.abspath("."),
-    }
-    if resolved_wd in forbidden_paths:
-        raise ValueError(f"Refusing to delete unsafe WORKING_DIRECTORY: {resolved_wd}")
-    if os.path.exists(WORKING_DIRECTORY):
-        shutil.rmtree(WORKING_DIRECTORY)
-
-    os.makedirs(WORKING_DIRECTORY, exist_ok=False)
-
     db_file = os.path.join(WORKING_DIRECTORY, 'resource_suggestions.db')
-    if os.path.exists(db_file):
-        os.remove(db_file)
     initialize_database(db_file)
+
+    run_metadata = {
+        "started_at": time.strftime("%Y-%m-%d %H:%M:%S"),
+        **get_git_metadata(),
+        "config_file": config_file,
+        "task_name": task_name,
+        "prompt": selected_task.strip(),
+        "provider": provider,
+        "model": model_name,
+        "supervisor_model": config.get("SUPERVISOR_MODEL") or model_name,
+        "worker_model": config.get("WORKER_MODEL") or model_name,
+        "temperature": config.get("LLM_TEMPERATURE"),
+        "pseudo_dir": config.get("PSEUDO_DIR"),
+        "working_dir": WORKING_DIRECTORY,
+        "save_dialogue": save_dialogue,
+    }
+    with open(os.path.join(WORKING_DIRECTORY, "run_metadata.json"), "w") as f:
+        json.dump(run_metadata, f, indent=2)
 
     graph = create_graph(config)
     llm_config = {"thread_id": "1", 'recursion_limit': 1000}
 
-    print("Start, check the log file for details")
-    os.makedirs("./log", exist_ok=True)
-    log_filename = f"./log/agent_stream_{int(time.time())}.log"
+    log_filename = os.path.join(WORKING_DIRECTORY, "agent_stream.log")
+    print(f"Start, saving all run logs and artifacts to: {WORKING_DIRECTORY}")
     session_start = time.time()
 
     with open(log_filename, "a") as log_file:
@@ -230,4 +239,4 @@ if __name__ == "__main__":
             with open(os.path.join(WORKING_DIRECTORY, "token_usage.json"), "w") as f:
                 json.dump(token_report, f, indent=2)
 
-    print("End, check the log file for details")
+    print(f"End, all run logs and artifacts saved in: {WORKING_DIRECTORY}")

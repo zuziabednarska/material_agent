@@ -220,6 +220,17 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
 
 ---
 
+### Krok 10 — Osobne, nieusuwane foldery dla każdego eksperymentu i samowystarczalne logi (branch `cleanup-and-logic-fixes`)
+* **Dlaczego?**  
+  Dotychczas `invoke.py` przy każdym uruchomieniu kasował poprzedni katalog roboczy (`shutil.rmtree(WORKING_DIRECTORY)`) i rozrzucał logi strumienia w osobnym folderze `./log/`. Aby zachować pełną historię i artefakty każdego uruchomienia (do załączenia w dokumentacji praktyk i porównywania modeli), zmieniłam strukturę zapisu wyników na w pełni nieinwazyjną i samowystarczalną.
+* **Zaimplementowane zmiany (przy wsparciu agenta AI):**
+  1. **`config/default.yaml`:** zastąpiłam stały `WORKING_DIR: './runs/test_dry_run'` katalogiem bazowym `RUNS_DIR: './runs'` oraz opcjonalnym polem `RUN_NAME: ''` (z zachowaniem wstecznej kompatybilności dla starszych plików `local.yaml` z kluczem `WORKING_DIR`).
+  2. **`src/utils.py`:** dodałam `create_run_directory(base_dir, task_name, model_name, run_name)` tworzącą unikalny podfolder `YYYY-MM-DD_HH-MM-SS_<task>_<model>` (z automatycznym sufiksem `_01`, `_02` przy kolizji — nigdy nie usuwa wcześniejszych wyników), `get_git_metadata()` (zapisuje branch i skrócony hash commita) oraz dopisałam `agent_stream.log` i `run_metadata.json` do listy plików wewnętrznych ukrywanych przed `Supervisor`.
+  3. **`invoke.py`:** usunęłam `shutil.rmtree(WORKING_DIRECTORY)` i przeniosłam wszystkie pliki danego uruchomienia do jego własnego folderu (`agent_stream.log`, `his.txt`, `token_usage.json`, `run_metadata.json` bez sekretów/kluczy API, `canvas.pickle*`, `resource_suggestions.db`, `status.txt` oraz wszystkie wygenerowane pliki DFT).
+* **Wynik weryfikacji:** `py_compile` OK na wszystkich plikach; testy offline potwierdziły, że kolejne uruchomienia tworzą osobne foldery z unikalnymi nazwami i nigdy nie naruszają poprzednich wyników.
+
+---
+
 ## 3. Załączniki — raporty z eksperymentów
 
 1. [Experiment 01 — First DREAMS Dry Run (Groq, `openai/gpt-oss-120b`)](experiments/01_dry_run_groq.md) — weryfikacja pętli Plan-and-Execute (`testMessage`) bez HPC i Quantum ESPRESSO.

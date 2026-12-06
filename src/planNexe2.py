@@ -15,46 +15,48 @@ Key components:
 
 Note:
     Model initialization inside :func:`create_planning_graph` delegates to
-    :func:`src.llm.get_llm` so the supervisor and worker agents can switch
-    between Groq, Ollama, vLLM, OpenAI-compatible APIs, or Anthropic via config.
+    :func:`src.llm.get_llm` (OpenAI-compatible API standard: Groq, Ollama, vLLM,
+    OpenAI, or custom compatible endpoints).
 """
 
-import operator
-from typing import Annotated, Sequence, TypedDict,Literal, List, Dict, Tuple, Union
 import functools
-import os
+import time
+from typing import List, TypedDict, Union
 
-from langchain_core.tools import tool
-from langchain_core.messages import (
-    BaseMessage,
-    HumanMessage,
-    ToolMessage,
-)
-from langchain_anthropic import ChatAnthropic
-# from langchain_openai import AzureChatOpenAI
-# from langchain_deepseek import ChatDeepSeek
-
-from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
-from langchain_core.messages import AIMessage
-from langgraph.graph import END, StateGraph, START
-from langgraph.checkpoint.memory import MemorySaver
-from langgraph.prebuilt import ToolNode,create_react_agent
+from langchain_core.prompts import ChatPromptTemplate
+from langgraph.graph import END, START, StateGraph
+from langgraph.prebuilt import create_react_agent
 from pydantic import BaseModel, Field
 
-from src.tools import *
-from src.prompt import dft_agent_prompt,hpc_agent_prompt,supervisor_prompt
 from src import var
 from src.llm import get_llm
+from src.prompt import dft_agent_prompt, hpc_agent_prompt
+from src.tools import (
+    add_myAdsorbate,
+    add_resource_suggestion,
+    analyze_BEEF_result,
+    calculate_formation_E,
+    calculate_lc,
+    find_pseudopotential,
+    generateSurface_and_getPossibleSite,
+    generate_convergence_test,
+    generate_eos_test,
+    generate_myAdsorbate,
+    get_convergence_suggestions,
+    get_kspacing_ecutwfc,
+    init_structure_data,
+    inspect_my_canvas,
+    read_energy_from_output,
+    read_my_canvas,
+    submit_and_monitor_job,
+    write_QE_script_w_ASE,
+    write_my_canvas,
+)
+from src.utils import parse_bool
 
 members = ["DFT_Agent", "HPC_Agent"]
-instructions = [dft_agent_prompt, hpc_agent_prompt]
 OPTIONS = members
 
-# This defines the object that is passed between each node
-# in the graph. We will create different nodes for each agent and tool
-# class AgentState(TypedDict):
-#     messages: Annotated[Sequence[BaseMessage], operator.add]
-#     next: str
 
 class myStep(BaseModel):
     """Step in the plan."""
@@ -64,6 +66,7 @@ class myStep(BaseModel):
         description=f"Agent to perform the step. Should be one of {members}."
     )
 
+
 class PlanExecute(TypedDict):
     """Shared LangGraph state passed between ``Supervisor`` and worker nodes."""
     input: str
@@ -72,6 +75,7 @@ class PlanExecute(TypedDict):
     response: str
     next: str
 
+
 class Plan(BaseModel):
     """Plan to follow in future"""
 
@@ -79,11 +83,8 @@ class Plan(BaseModel):
         description=f"""
         Steps to follow in future. Each step is a tuple of (step, agent). agent can only be chosen from {members}.
         """
-        # description="different steps to follow, should be in sorted order"
-        # description="""different steps to follow (first element of the Tuple), and the agent in charge for each step (second element of the Tuple),
-        # should be in sorted order by the order of execution"""
     )
-    
+
 
 class Response(BaseModel):
     """End everything and response to the user."""
@@ -97,8 +98,8 @@ class Act(BaseModel):
     action: Union[Plan, Response] = Field(
         description="Action to perform. If you need to further use tools to get the answer, use Plan."
         "If you want to end the conversation, use Response."
-        # "DO NOT use response unless absolutly necessary."
     )
+
 
 teamCapability = """
 <DFT Agent>:
@@ -172,11 +173,6 @@ def print_stream(s):
         with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
             f.write("\n")
 
-# def agent_node(state, agent, name):
-#     print(f"Agent {name} is processing!!!!!")
-#     for s in agent.stream(state, {"recursion_limit": 1000}):
-#         print_stream(s)
-#     return {"messages": [HumanMessage(content=s["messages"][-1].content, name=name)]}
 
 def supervisor_chain_node(state, chain, name):
     """Execute the Supervisor node to create/update the plan or finish execution.
@@ -193,21 +189,18 @@ def supervisor_chain_node(state, chain, name):
         dict: State update with either ``{"response": ..., "next": "FINISH"}`` or
         ``{"plan": [...], "next": <first_step_agent>}``.
     """
-    
-    # read "status.txt" in the working directory
     with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r") as f:
         status = f.read()
     while status == "stop":
         print(f"Calculation pause, supervisor is waiting. cwd: {var.my_WORKING_DIRECTORY}")
-        # wait for 5 second
         time.sleep(5)
         with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r") as f:
             status = f.read()
-    
-    print(f"supervisor is processing!!!!!")
+
+    print("supervisor is processing!!!!!")
     if var.my_SAVE_DIALOGUE:
         with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
-            f.write(f"supervisor is processing!!!!!\n")
+            f.write("supervisor is processing!!!!!\n")
 
     print(state)
     if var.my_SAVE_DIALOGUE:
@@ -219,12 +212,9 @@ def supervisor_chain_node(state, chain, name):
 
     if isinstance(output.action, Response):
         return {"response": output.action.response, "next": "FINISH"}
-    # elif isinstance(output.action, Response):
-    #     return {"response": "Plan is not finished! Do not use response!", "next": "Supervisor"}
     else:
         return {"plan": output.action.steps, "next": output.action.steps[0].agent}
-    
-    
+
 
 def worker_agent_node(state, agent, name, past_steps_list):
     """Execute the first pending plan step using a ReAct worker agent.
@@ -242,21 +232,19 @@ def worker_agent_node(state, agent, name, past_steps_list):
     Returns:
         dict: State update ``{"past_steps": past_steps_list}``.
     """
-    # read "status.txt" in the working directory
     with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r") as f:
         status = f.read()
     while status == "stop":
         print(f"Calculation pause, {name} Agent is waiting. cwd: {var.my_WORKING_DIRECTORY}")
-        # wait for 5 second
         time.sleep(5)
         with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r") as f:
             status = f.read()
-    
+
     print(f"Agent {name} is processing!!!!!")
     if var.my_SAVE_DIALOGUE:
         with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
             f.write(f"Agent {name} is processing!!!!!\n")
-        
+
     plan = state["plan"]
     plan_str = "\n".join(f"{i+1}. {step.step}" for i, step in enumerate(plan))
     print(plan_str)
@@ -265,8 +253,6 @@ def worker_agent_node(state, agent, name, past_steps_list):
             f.write(plan_str)
             f.write("\n")
     task = plan[0]
-#     task_formatted = f"""For the following plan:
-# {plan_str}\n\nYou are tasked with executing step {1}, {task}."""
     old_tasks_string = "\n".join(f"{i+1}. {step.agent}: {step.step}" for i, step in enumerate(past_steps_list))
     task_formatted = f"""
 Here are what has been done so far:
@@ -277,7 +263,7 @@ Here is the overall objective:
 
 Now, you are tasked with: {task}. Please only do this task! Do not do anything else!
 """
-    
+
     print(task_formatted)
     if var.my_SAVE_DIALOGUE:
         with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
@@ -287,39 +273,27 @@ Now, you are tasked with: {task}. Please only do this task! Do not do anything e
     if var.my_SAVE_DIALOGUE:
         with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
             f.write(f"Agent {name} is processing!!!!!\n")
-    
-    
+
     for agent_response in agent.stream(
-        {"messages": [("user", task_formatted)]},  {"configurable": {"thread_id": "1"}, "recursion_limit": 1000}
+        {"messages": [("user", task_formatted)]}, {"configurable": {"thread_id": "1"}, "recursion_limit": 1000}
     ):
-        # set agent_response to be the value of the first key of the dictionary
         agent_response = next(iter(agent_response.values()))
         print_stream(agent_response)
-    
-    # agent_response = agent.invoke(
-    #     {"messages": [("user", task_formatted)]},  {"configurable": {"thread_id": "1"}}
-    # )
-    
-    # past_steps_list.append((task, agent_response["messages"][-1].content))
+
     past_steps_list.append(myStep(step=agent_response["messages"][-1].content, agent=name))
-    
+
     print_stream(agent_response)
-    
+
     return {
         "past_steps": past_steps_list,
     }
-    
-def recusive_agent_node(state, agent, name, past_steps_list):
-    """Unused legacy stub (not wired into the compiled StateGraph)."""
-    print(f"Agent {name} is processing!!!!!")
-    if var.my_SAVE_DIALOGUE:
-        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
-            f.write(f"Agent {name} is processing!!!!!\n")
-    
+
+
 def whos_next(state):
     """Conditional edge router returning the next node name from ``state['next']``."""
     return state["next"]
-        
+
+
 def create_planning_graph(config: dict) -> StateGraph:
     """Build and compile the DREAMS Plan-and-Execute LangGraph workflow.
 
@@ -334,24 +308,15 @@ def create_planning_graph(config: dict) -> StateGraph:
     Returns:
         CompiledStateGraph: Executable LangGraph workflow ready for ``.stream()``.
     """
-    # create a file named status.txt in the working directory
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
     with open(f"{WORKING_DIRECTORY}/status.txt", "w") as f:
         f.write("run")
-    
-    # Define the model
+
     llm = get_llm(config, role="supervisor")
     workerllm = get_llm(config, role="worker")
-    # workerllm = ChatAnthropic(model="claude-3-5-sonnet-20241022", api_key=config['ANTHROPIC_API_KEY'],temperature=0.0)
-    # llm = AzureChatOpenAI(model="gpt-4o", api_version="2024-08-01-preview", api_key=config["OpenAI_API_KEY"], azure_endpoint = config["OpenAI_BASE_URL"])
-    # workerllm = AzureChatOpenAI(model="gpt-4o", api_version="2024-08-01-preview", api_key=config["OpenAI_API_KEY"], azure_endpoint = config["OpenAI_BASE_URL"], model_kwargs={'parallel_tool_calls': False})
-    # llm = ChatDeepSeek(model_name=config["DeepSeek_MDL"], api_key=config['DeepSeek_API_KEY'], api_base=config['DeepSeek_BASE_URL'], temperature=0.0)
-    
-    var.my_WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
-    
-    if not eval(config["SAVE_DIALOGUE"]):
-        var.my_SAVE_DIALOGUE = False
-    
+
+    var.my_SAVE_DIALOGUE = parse_bool(config.get("SAVE_DIALOGUE", True), default=True)
+
     supervisor_prompt = ChatPromptTemplate.from_template(
         f"""
 <Role>
@@ -393,31 +358,18 @@ def create_planning_graph(config: dict) -> StateGraph:
     3.  Do not touch the canvas unless you are reflecting.
         """
     )
-    
-    
+
     # System Supervisor with tool bind and with_structured_output
-    
     supervisor_tools = [
         inspect_my_canvas,
         read_my_canvas,
-        ]
+    ]
     supervisor_chain = supervisor_prompt | llm.bind_tools(supervisor_tools).with_structured_output(Act)
     supervisor_agent = functools.partial(supervisor_chain_node, chain=supervisor_chain, name="Supervisor")
-    # def supervisor_agent(state):
-    #     print("Supervisor!!!!!!!!!")
-    #     supervisor_chain = (
-    #         prompt
-    #         | llm.with_structured_output(routeResponse)
-    #     )
-    #     return supervisor_chain.invoke(state)
-    
-    ## Memory Saver
-    memory = MemorySaver()
 
     PAST_STEPS = []
-    myCANVAS = {}
-    
-    ### DFT Agent
+
+    # DFT Agent
     dft_tools = [
         inspect_my_canvas,
         write_my_canvas,
@@ -435,62 +387,43 @@ def create_planning_graph(config: dict) -> StateGraph:
         generate_eos_test,
         read_energy_from_output,
         get_convergence_suggestions,
-        analyze_BEEF_result
-        ]
-    dft_agent = create_react_agent(workerllm, tools=dft_tools,
-                                   state_modifier=dft_agent_prompt)   
+        analyze_BEEF_result,
+    ]
+    dft_agent = create_react_agent(
+        workerllm,
+        tools=dft_tools,
+        state_modifier=dft_agent_prompt,
+    )
     dft_node = functools.partial(worker_agent_node, agent=dft_agent, name="DFT_Agent", past_steps_list=PAST_STEPS)
 
-
-    ### HPC Agent
-    # hpc_tools = [read_script, submit_and_monitor_job, read_energy_from_output]
+    # HPC Agent
     hpc_tools = [
         inspect_my_canvas,
         write_my_canvas,
         read_my_canvas,
         submit_and_monitor_job,
-        add_resource_suggestion
-        ]
-
-    hpc_agent = create_react_agent(workerllm, tools=hpc_tools,
-                                   state_modifier=hpc_agent_prompt)
-
+        add_resource_suggestion,
+    ]
+    hpc_agent = create_react_agent(
+        workerllm,
+        tools=hpc_tools,
+        state_modifier=hpc_agent_prompt,
+    )
     hpc_node = functools.partial(worker_agent_node, agent=hpc_agent, name="HPC_Agent", past_steps_list=PAST_STEPS)
-    
-    ### MD Agent
-    # md_tools = [
-    #     find_classical_potential,
-    #     init_structure_data,
-    #     write_LAMMPS_script
-    # ]
-    
-    # md_agent = create_react_agent(llm, tools=md_tools,
-    #                               state_modifier=md_agent_prompt)
-    
-    # md_node = functools.partial(worker_agent_node, agent=md_agent, name="MD_Agent", past_steps_list=PAST_STEPS)
-
-    # save_graph_to_file(dft_agent, config['working_directory'], "dft_agent")
-    
-
 
     # Create the graph
     graph = StateGraph(PlanExecute)
     graph.add_node("DFT_Agent", dft_node)
     graph.add_node("HPC_Agent", hpc_node)
-    # graph.add_node("MD_Agent", md_node)
-    # graph.add_node("CSS_Agent", css_node)
-
     graph.add_node("Supervisor", supervisor_agent)
-    
+
     for member in members:
-    # We want our workers to ALWAYS "report back" to the supervisor when done
+        # Workers always report back to the supervisor when done
         graph.add_edge(member, "Supervisor")
-    # The supervisor populates the "next" field in the graph state
-    # which routes to a node or finishes
+
     conditional_map = {k: k for k in members}
     conditional_map["FINISH"] = END
-    conditional_map["Supervisor"] = "Supervisor" 
+    conditional_map["Supervisor"] = "Supervisor"
     graph.add_conditional_edges("Supervisor", whos_next, conditional_map)
-    graph.add_edge(START, "Supervisor") 
-    # return graph.compile(checkpointer=memory)
+    graph.add_edge(START, "Supervisor")
     return graph.compile()

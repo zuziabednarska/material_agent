@@ -126,6 +126,38 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
 
 ---
 
+### Krok 7 — Czyszczenie martwego kodu i ujednolicenie standardu LLM do OpenAI-compatible (branch `cleanup-and-logic-fixes`)
+* **Dlaczego zaczynam od porządków przed poprawkami logiki?**  
+  Po scaleniu `feat/llm-provider-dry-run` do `dev` odbiłam nowy branch `cleanup-and-logic-fixes`. Zanim zacznę naprawiać błędy logiki (telemetria tokenów, halucynacje `Supervisor`, wyszukiwanie pseudopotencjałów, walidatory), chciałam usunąć cały martwy kod, nieużywane funkcje/prompty oraz pozostałości po trybie `legacy` (Anthropic, LAMMPS/MD). Dzięki temu kod jest ponad 1100 linii krótszy i łatwiejszy w utrzymaniu, a pełny oryginał pozostaje nienaruszony na branchu `main`. *(Przegląd odwołań i czyszczenie przeprowadziłam przy wsparciu agenta AI).*
+* **Co zostało usunięte i dlaczego (plik po pliku):**
+  1. **Ujednolicenie LLM do standardu OpenAI-compatible (`src/llm.py`, `config/default.yaml`, `environment.yml`):**
+     * Z `src/llm.py` usunęłam legacy gałąź `anthropic` (`ChatAnthropic`, fallback `ANTHROPIC_MODEL`, klucz `ANTHROPIC_API_KEY`) — fabryka `get_llm` korzysta teraz wyłącznie z `ChatOpenAI` dla wszystkich dostawców (`groq`, `ollama`, `vllm`, `openai_compatible`, `openai`).
+     * Z `config/default.yaml` usunęłam przestarzałe pola `ANTHROPIC_API_KEY` i `ANTHROPIC_MODEL` oraz zmieniłam `SAVE_DIALOGUE` na natywny bool (`true`).
+     * Z `environment.yml` usunęłam zbędne zależności `langchain-anthropic==0.3.0` (legacy Anthropic) oraz `networkx` (była importowana wyłącznie przez nieużywane `from networkx import predecessor` w `src/tools.py`).
+  2. **`src/tools.py` (usunięto 12 nieużywanych funkcji/narzędzi i setki linii zakomentowanego kodu):**
+     * Usunęłam 11 niepodpiętych narzędzi legacy (`get_files_in_dir`, `dummy_structure`, `write_script`, `write_LAMMPS_script`, `find_classical_potential`, `get_bulk_modulus`, `get_lattice_constant`, `find_job_list`, `read_file`, `submit_single_job`, `read_single_output`) oraz nieużywaną funkcję pomocniczą `get_kpoints` (nigdzie niewywoływaną).
+     * Usunęłam zakomentowane pozostałości (`# time.sleep(60)`, stare konstruktory `ChatAnthropic`/`AzureChatOpenAI`/`ChatDeepSeek`, ~100-linijkowy zakomentowany blok w `submit_and_monitor_job`, duplikat `add_myAdsorbate`).
+     * Usunęłam nieużywane i zduplikowane importy (`ChatAnthropic`, `networkx.predecessor`, `math.e`, `ast`, `re`, `subprocess`, `filecmp.cmp`, `Espresso`, `BFGS`, `FIRE`, `write_lammps_data` itp.) i zastąpiłam `from src.utils import *` jawnymi importami. Docstringi wszystkich 19 aktywnych `@tool` pozostawiłam bez zmian.
+  3. **`src/prompt.py` (usunięto ~200 linii nieużywanych promptów):**
+     * Usunęłam 7 nieużywanych stałych legacy: `supervisor_prompt` (zasłaniany przez inline prompt w `planNexe2.py`), `dftwriter_prompt`, `dft_reader_agent_prompt`, `calculater_prompt`, `HPC_prompt`, `md_agent_prompt` oraz ~110-linijkową dokumentację LAMMPS `meam_doc`.
+     * Usunęłam urwany, niekompletny punkt `17. when generating BEEF input files,` z końca `dft_agent_prompt`.
+  4. **`src/planNexe2.py`:**
+     * Usunęłam nieużywaną funkcję `recusive_agent_node`, nieużywane zmienne (`instructions`, `memory = MemorySaver()`, `myCANVAS = {}`, redundantne `var.my_WORKING_DIRECTORY = var.my_WORKING_DIRECTORY`), zakomentowany kod (`AgentState`, `agent_node`, `MD_Agent`, stare konstruktory LLM) oraz nieużywane importy (`ChatAnthropic`, `operator`, `MemorySaver`, `ToolNode`, `BaseMessage`/`HumanMessage`/`ToolMessage`/`AIMessage`, zasłonięty `supervisor_prompt`).
+     * Zastąpiłam `from src.tools import *` jawnym importem 19 aktywnych narzędzi i dodałam jawny `import time` (wcześniej `time` wpadało przypadkiem przez `import *`).
+     * Zastąpiłam niebezpieczne `eval(config["SAVE_DIALOGUE"])` bezpiecznym `parse_bool(...)`.
+  5. **`src/utils.py`:**
+     * Usunęłam funkcje używane wyłącznie przez usunięte narzędzia legacy: `AtomsDict`, `save_graph_to_file`, `parse_qe_input_string`, `element_list`, `filter_potential`, zakomentowane `check_config`/`_set_if_undefined` oraz zbędne importy (`xml.dom.minidom`, `getpass`, `pydantic`, `langchain_core.runnables.graph`, duplikat `pandas`).
+     * Dodałam bezpieczną funkcję pomocniczą `parse_bool(value, default=False)` (obsługującą zarówno bool YAML, jak i napisy `'True'`/`'False'` z istniejących plików `local.yaml`) i zamieniłam `yaml.load(..., FullLoader)` na `yaml.safe_load`.
+  6. **`invoke.py` i `src/myCANVAS.py`:**
+     * Z `invoke.py` usunęłam nieużywane zmienne (`namelist`, `filelist`), zbędne importy (`yaml`, `getpass`, `create_react_agent`, `langchain_core.messages`), zakomentowane bloki `graph.stream` i odwołania do `ANTHROPIC_MODEL`; zastąpiłam `eval(config["SAVE_DIALOGUE"])` funkcją `parse_bool`.
+     * Z `src/myCANVAS.py` usunęłam nieużywany blok testowy `if __name__ == "__main__":` zawierający zaszytą ścieżkę `/nfs/turbo/...` oraz zbędny import `ase.io.read`.
+* **Wynik weryfikacji:**
+  * Łącznie usunięto netto **1 133 linie** martwego kodu i zależności (`579 insertions(+), 1712 deletions(-)` w 9 plikach).
+  * Wszystkie 8 aktywnych plików Pythona kompiluje się (`py_compile`) i importuje bez błędów w środowisku `dreams` (`Python 3.11.9`).
+  * Testy dymne potwierdziły: poprawne wczytywanie `config/default.yaml`, działanie `parse_bool`, odrzucanie legacy providera `anthropic` przez `get_llm`, poprawną inicjalizację OpenAI-compatible (`ollama`) oraz bezbłędną kompilację grafu `create_planning_graph` (bez wywołań sieciowych).
+
+---
+
 ## 3. Załączniki — raporty z eksperymentów
 
 1. [Experiment 01 — First DREAMS Dry Run (Groq, `openai/gpt-oss-120b`)](experiments/01_dry_run_groq.md) — weryfikacja pętli Plan-and-Execute (`testMessage`) bez HPC i Quantum ESPRESSO.

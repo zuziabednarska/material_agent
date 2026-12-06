@@ -7,9 +7,10 @@ Graph topology::
 Key components:
     * ``Supervisor`` (:func:`supervisor_chain_node`): maintains and updates the
       step-by-step plan using a flat, union-free structured-output schema
-      (:class:`Act` / :class:`FinalAct`, bound via ``method="function_calling"``
+      (:class:`Act` / :class:`FinalAct`, bound via ``method="json_schema"``
       with ``include_raw=True``) so its LLM token usage is tracked alongside
-      workers without JSON-schema ``anyOf`` ambiguity. On every turn,
+      workers without JSON-schema ``anyOf`` ambiguity or function-name casing
+      issues. On every turn,
       ``Supervisor`` receives a live read-only snapshot of
       :data:`src.myCANVAS.CANVAS` and the working directory file list, and can
       inspect real artifact files (e.g., ``.pwi``, ``.pwo``, ``.xyz``) or full
@@ -105,28 +106,28 @@ class Act(BaseModel):
     )
     steps: List[myStep] = Field(
         default_factory=list,
-        description="Remaining atomic (step, agent) tasks. Populate ONLY when action_type == 'plan'.",
+        description="Remaining atomic (step, agent) tasks when action_type == 'plan'; otherwise pass [].",
     )
     filenames: List[str] = Field(
         default_factory=list,
         description=(
             "Relative artifact filenames inside the working directory to read "
-            "(e.g., ['Li_bcc_scfs.pwi']). Populate ONLY when action_type == 'read_files'."
+            "(e.g., ['Li_bcc_scfs.pwi']) when action_type == 'read_files'; otherwise pass []."
         ),
     )
     canvas_keys: List[str] = Field(
         default_factory=list,
-        description="Optional CANVAS keys to read in full if truncated. Populate ONLY when action_type == 'read_files'.",
+        description="Optional CANVAS keys to read in full when action_type == 'read_files'; otherwise pass [].",
     )
     reason: str = Field(
         default="",
-        description="Brief reason why files/CANVAS need inspection. Populate ONLY when action_type == 'read_files'.",
+        description="Brief reason why files/CANVAS need inspection when action_type == 'read_files'; otherwise pass ''.",
     )
     response_text: str = Field(
         default="",
         description=(
             "Final user-facing response strictly grounded in CANVAS, past_steps, and "
-            "inspected files from disk. Populate ONLY when action_type == 'response'."
+            "inspected files from disk when action_type == 'response'; otherwise pass ''."
         ),
     )
 
@@ -142,11 +143,11 @@ class FinalAct(BaseModel):
     )
     steps: List[myStep] = Field(
         default_factory=list,
-        description="Remaining atomic (step, agent) tasks. Populate ONLY when action_type == 'plan'.",
+        description="Remaining atomic (step, agent) tasks when action_type == 'plan'; otherwise pass [].",
     )
     response_text: str = Field(
         default="",
-        description="Final grounded response to the user. Populate ONLY when action_type == 'response'.",
+        description="Final grounded response to the user when action_type == 'response'; otherwise pass ''.",
     )
 
 
@@ -255,8 +256,9 @@ def _invoke_supervisor_with_retry(active_chain, invoke_input: dict, name: str):
     """Invoke ``active_chain`` with bounded retries on schema/validation errors."""
     last_error = None
     current_input = dict(invoke_input)
+    max_attempts = MAX_SUPERVISOR_SCHEMA_RETRIES + 1
 
-    for attempt in range(MAX_SUPERVISOR_SCHEMA_RETRIES + 1):
+    for attempt in range(max_attempts):
         try:
             result = active_chain.invoke(current_input)
             output = _extract_supervisor_output(result, name=name)
@@ -265,7 +267,7 @@ def _invoke_supervisor_with_retry(active_chain, invoke_input: dict, name: str):
         except (BadRequestError, ValueError) as exc:
             last_error = exc
             retry_msg = (
-                f"[Supervisor schema retry {attempt + 1}/{MAX_SUPERVISOR_SCHEMA_RETRIES}] "
+                f"[Supervisor schema attempt {attempt + 1}/{max_attempts}] "
                 f"Validation failed: {exc}"
             )
             print(retry_msg)
@@ -278,8 +280,9 @@ def _invoke_supervisor_with_retry(active_chain, invoke_input: dict, name: str):
                 **current_input,
                 "inspected_files": (
                     current_input["inspected_files"]
-                    + "\n\n[Format Correction: Your previous tool call failed schema validation "
-                    f"({exc}). Return a flat Act tool call with action_type='plan' (non-empty steps), "
+                    + "\n\n[Format Correction: Your previous JSON output failed schema validation "
+                    f"({exc}). Return a flat JSON object including all required keys (using [] or '' "
+                    "for unused fields) with action_type='plan' (non-empty steps), "
                     "action_type='read_files' (non-empty filenames or canvas_keys), or "
                     "action_type='response' (non-empty response_text).]"
                 ),
@@ -506,7 +509,7 @@ def create_planning_graph(config: dict) -> StateGraph:
 
     Initializes ``status.txt`` to ``"run"``, instantiates the supervisor and worker
     LLMs, configures ``Supervisor`` with flat structured output (:class:`Act` /
-    :class:`FinalAct`, ``method="function_calling"``, ``include_raw=True``) plus
+    :class:`FinalAct`, ``method="json_schema"``, ``include_raw=True``) plus
     live ``CANVAS``/file grounding and bounded ``read_files`` inspection, binds
     ``DFT_Agent`` (17 tools) and ``HPC_Agent`` (5 tools), wires edges so workers
     always report back to ``Supervisor``, and compiles the graph.
@@ -531,7 +534,7 @@ def create_planning_graph(config: dict) -> StateGraph:
 <Role>
     You are a scientist supervisor tasked with managing a conversation for scientific computing between the following workers: {members}. You don't have to use all the members, nor all the capabilities of the members.
 <Objective>
-    Given the user request and the current workspace state below, emit a flat Act tool call choosing one of:
+    Given the user request and the current workspace state below, return a flat JSON object (include all schema fields, using [] or "" for unused fields) choosing one of:
     - action_type="read_files" (with `filenames` and/or `canvas_keys` and `reason`) to inspect real files on disk or full CANVAS entries,
     - action_type="plan" (with non-empty `steps`) to assign or update the remaining worker steps,
     - action_type="response" (with non-empty `response_text`) to end the workflow and return the final verified answer.
@@ -582,12 +585,12 @@ Past Steps:
         """
     )
 
-    # System Supervisor with flat function-calling structured output (avoids anyOf & preserves usage_metadata)
+    # System Supervisor with flat json_schema structured output (zero anyOf, no tool-name casing errors, preserves usage_metadata)
     supervisor_chain = supervisor_prompt | llm.with_structured_output(
-        Act, method="function_calling", include_raw=True
+        Act, method="json_schema", include_raw=True
     )
     supervisor_final_chain = supervisor_prompt | llm.with_structured_output(
-        FinalAct, method="function_calling", include_raw=True
+        FinalAct, method="json_schema", include_raw=True
     )
     supervisor_agent = functools.partial(
         supervisor_chain_node,

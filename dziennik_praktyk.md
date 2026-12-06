@@ -276,8 +276,27 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
 
 ---
 
+### Krok 14 — Powrót do `method="json_schema"` dla płaskiego `Act` oraz Eksperyment 04 (branch `test-changes`)
+* **Dlaczego?**  
+  W Eksperymencie 03 model pod `method="function_calling"` generował poprawne argumenty, ale wołał narzędzie małymi literami (`"act"` zamiast `"Act"`), co Groq odrzucał błędem `400 tool_use_failed`. Przełączenie na `method="json_schema"` przy zachowaniu naszego nowego, płaskiego schematu `Act` / `FinalAct` (**0 `anyOf`**) całkowicie usuwa z żądania nazwę narzędzia i eliminuje zarówno problem z Eksperymentu 02, jak i z Eksperymentu 03.
+* **Zaimplementowane zmiany w `src/planNexe2.py` (przy wsparciu agenta AI):**
+  * Przełączyłam `supervisor_chain` i `supervisor_final_chain` na `.with_structured_output(..., method="json_schema", include_raw=True)` i zweryfikowałam przez `to_strict_json_schema(...)`, że oba schematy mają **0 `anyOf`**.
+  * Doprecyzowałam opisy pól i prompt `Supervisor` pod ścisły JSON Schema (wszystkie pola w `required` — dla nieużywanych model przekazuje `[]` lub `""`).
+  * Poprawiłam kosmetyczny licznik prób w `_invoke_supervisor_with_retry` (`attempt {attempt + 1}/{max_attempts}` zamiast `3/2`).
+* **Wynik Eksperymentu 04 (`runs/2026-12-06_21-12-47_testMessage_gpt-oss-120b/`, Groq `openai/gpt-oss-120b`, `testMessage`):**
+  * **`Supervisor` zadziałał w 100% bezbłędnie w obu turach:** 0 błędów schematu, 0 powtórek (`Supervisor`: 2 wywołania = `3 723` in / `949` out).
+  * **`DFT_Agent` ponownie ściśle wykonał tylko 1 krok w turze 1** (`find_pseudopotential` → `write_my_canvas` → `Intermediate Answer`).
+  * **Nowo ujawnione wady narzędzia `write_QE_script_w_ASE` i brak retry w `worker_agent_node` (`exit code 1` w turze 2 `DFT_Agent`):**
+    1. `Supervisor` ułożył plan 2-krokowy bez osobnego kroku tworzenia struktury `Li-bcc.xyz`. Gdy `DFT_Agent` wywołał `write_QE_script_w_ASE(inputAtomsDir="")`, błąd `os.path.exists(WORKING_DIRECTORY)` (bo katalog istnieje!) rzucił mylący komunikat `Job  failed or did not converge`.
+    2. Mimo że `DFT_Agent` sam naprawił błąd i stworzył `Li-bcc.xyz`, narzędzie `write_QE_script_w_ASE` wymaga od LLM aż **22 argumentów**, w tym 3 nadmiarowych/pułapkowych: `ibrav` (agent podał `ibrav=3`, co ASE odrzuciło błędem `ASE does not support ibrav != 0`), `nat` i `ntyp` (których LLM nie powinien musieć liczyć, bo ASE zna je z obiektu `atoms`). Przy 4. próbie poprawy `ibrav` na `0` model pominął `nat` i `ntyp`, co wywołało nieobsłużony `400 BadRequestError: tool_use_failed` w `worker_agent_node`.
+    3. Logi i statystyki zapisały się w całości w osobnym folderze (`13` wywołań, `48 847` in / `4 172` out / `53 019` total, `239.69 s`).
+* **Szczegółowy raport (po angielsku):** → [Experiment 04 — Flat `Act` with `json_schema`: `Supervisor` Verified, Exposing `write_QE_script_w_ASE` 22-Parameter Bottleneck](experiments/04_json_schema_flat_act_groq.md)
+
+---
+
 ## 3. Załączniki — raporty z eksperymentów
 
 1. [Experiment 01 — First DREAMS Dry Run (Groq, `openai/gpt-oss-120b`)](experiments/01_dry_run_groq.md) — weryfikacja pętli Plan-and-Execute (`testMessage`) bez HPC i Quantum ESPRESSO.
 2. [Experiment 02 — Post-Refactor Verification: Grounded `Supervisor`, Full Token Telemetry & Isolated Run Folders (Groq, `openai/gpt-oss-120b`)](experiments/02_grounded_supervisor_groq.md) — powtórzenie `testMessage` po Krokach 7–10; potwierdzenie braku halucynacji (`ReadFiles`), pełnego zliczania tokenów i izolowanych folderów oraz diagnoza błędu schematu `anyOf` (`400 json_validate_failed`).
 3. [Experiment 03 — Verification of Flat `Act` Schema, Retry Guard & Single-Step `DFT_Agent` Scoping (Groq, `openai/gpt-oss-120b`)](experiments/03_flat_schema_single_step_groq.md) — powtórzenie `testMessage` po Kroku 12; potwierdzenie ścisłego 1 kroku `DFT_Agent`, braku ostrzeżeń Pydantic i poprawnego płaskiego JSON `Act` oraz diagnoza kolizji wielkości liter narzędzia `'act'` vs `'Act'` pod `method="function_calling"`.
+4. [Experiment 04 — Flat `Act` with `json_schema`: `Supervisor` Verified, Exposing `write_QE_script_w_ASE` 22-Parameter Bottleneck (Groq, `openai/gpt-oss-120b`)](experiments/04_json_schema_flat_act_groq.md) — potwierdzenie bezbłędnego działania `Supervisor` pod płaskim `json_schema` (0 błędów/retry) i identyfikacja wad 22-parametrowego narzędzia `write_QE_script_w_ASE` (`ibrav`, `nat`, `ntyp`, pusty `inputAtomsDir`).

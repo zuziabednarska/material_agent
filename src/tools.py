@@ -242,38 +242,52 @@ def write_QE_script_w_ASE(
     ppfiles: Annotated[List[str], "List of pseudopotential files in the order of the elements"],
     filename: Annotated[str, "Name of the Quantum Espresso input file, end with .pwi"],
     inputAtomsDir: Annotated[str, "Directory of the input Atoms object (i.e. traj or xyz), or the name of the job that contains the relaxed structure (i.e. xxxx.pwi)."],
-    ensembleCalculation: Annotated[bool, "Whether this calculation is ensemble calculation"],
-    calculation: Annotated[str, "Type of calculation to perform, e.g. 'scf', 'relax', or 'ensemble'. Set to 'ensemble', when running ensemble calculation"],
-    restart_mode: Annotated[Literal['from_scratch', 'restart'], "Restart mode"],
-    prefix: Annotated[str, "Prefix for the output files"],
-    disk_io: Annotated[Literal['none', 'minimal', 'nowf', 'low', 'medium', 'high'], "Disk I/O level"],
-    ibrav: Annotated[int, "Bravais-lattice index. Optional only if space_group is set."],
-    nat: Annotated[int, "Number of atoms in the unit cell"],
-    ntyp: Annotated[int, "Number of atom types in the unit cell"],
-    ecutwfc: Annotated[float, "kinetic energy cutoff (Ry) for wavefunctions, typically between 30-100 Ry"],
-    ecutrho: Annotated[float, "Kinetic energy cutoff (Ry) for charge density and potential. typically ecutwfc*4"],
-    occupations: Annotated[Literal['smearing', 'tetrahedra', 'tetrahedra_lin', 'tetrahedra_opt', 'fixed', 'from_input'], "Occupation type"],
-    smearing: Annotated[Literal['gaussian', 'methfessel-paxton', 'marzari-vanderbilt', 'fermi-dirac'], "Smearing type, please start with methfessel-paxton first"],
-    degauss: Annotated[float, "value of the gaussian spreading (Ry) for brillouin-zone integration in metals."],
-    conv_thr: Annotated[float, "Convergence threshold for self-consistent loop"],
-    electron_maxstep: Annotated[int, "Maximum number of SCF iterations"],
-    kspacing: Annotated[float, "K-point spacing (in Angstrom^-1)"],
-    input_dft: Annotated[Literal['LDA', 'PBE', 'BEEF-vdW'], "DFT functional. You'll be told which functional to use"],
+    ensembleCalculation: Annotated[bool, "Whether this calculation is ensemble calculation"] = False,
+    calculation: Annotated[str, "Type of calculation to perform, e.g. 'scf', 'relax', or 'ensemble'. Set to 'ensemble', when running ensemble calculation"] = 'scf',
+    restart_mode: Annotated[Literal['from_scratch', 'restart'], "Restart mode"] = 'from_scratch',
+    prefix: Annotated[str, "Prefix for the output files"] = 'qe',
+    disk_io: Annotated[Literal['none', 'minimal', 'nowf', 'low', 'medium', 'high'], "Disk I/O level"] = 'low',
+    ibrav: Annotated[int, "Bravais-lattice index. Must be 0 because ASE writes explicit CELL_PARAMETERS."] = 0,
+    nat: Annotated[int, "Number of atoms in the unit cell (0 = auto-computed from inputAtomsDir)"] = 0,
+    ntyp: Annotated[int, "Number of atom types in the unit cell (0 = auto-computed from inputAtomsDir)"] = 0,
+    ecutwfc: Annotated[float, "kinetic energy cutoff (Ry) for wavefunctions, typically between 30-100 Ry"] = 50.0,
+    ecutrho: Annotated[float, "Kinetic energy cutoff (Ry) for charge density and potential (0 = auto-computed as ecutwfc*4)"] = 0.0,
+    occupations: Annotated[Literal['smearing', 'tetrahedra', 'tetrahedra_lin', 'tetrahedra_opt', 'fixed', 'from_input'], "Occupation type"] = 'smearing',
+    smearing: Annotated[Literal['gaussian', 'methfessel-paxton', 'marzari-vanderbilt', 'fermi-dirac'], "Smearing type, please start with methfessel-paxton first"] = 'methfessel-paxton',
+    degauss: Annotated[float, "value of the gaussian spreading (Ry) for brillouin-zone integration in metals."] = 0.02,
+    conv_thr: Annotated[float, "Convergence threshold for self-consistent loop"] = 1e-6,
+    electron_maxstep: Annotated[int, "Maximum number of SCF iterations"] = 100,
+    kspacing: Annotated[float, "K-point spacing (in Angstrom^-1)"] = 0.2,
+    input_dft: Annotated[Literal['LDA', 'PBE', 'BEEF-vdW'], "DFT functional. You'll be told which functional to use"] = 'PBE',
     ready_to_run_job: Annotated[bool, "True if the job is intended to be run directly without further modification, False if this file is intended to be used to generate other files"] = False,
     additional_input: Annotated[Dict[str, Any], "Additional input parameters to be added to the input script. Should be in the format of a flat dict, {'input_parameter_1': parameter_1, 'input_parameter_2': parameter_2, ...}, parameter_x remain in their native type, str, float, bool, etc. Do not use unless you know what you are doing."] = {},
 ):
     """Write a Quantum Espresso input script using ASE. Bool value have no quote around them. For smearing start with methfessel-paxton. For ecutwfc choose between 30-100 Ry. When asked to run ensemble calculation, set calculation to 'ensemble'"""
 
-    assert isinstance(additional_input, dict), "additional_input must be a dictionary"
+    if not isinstance(additional_input, dict):
+        return "Invalid additional_input: must be a dictionary."
 
-    if ensembleCalculation:
-        assert calculation == 'ensemble', "When running ensemble calculation, please set calculation to 'ensemble'"
+    if ibrav != 0:
+        return (
+            f"Invalid ibrav={ibrav}: ASE espresso-in writer only supports ibrav=0 "
+            "(with explicit CELL_PARAMETERS from the input structure). Please call write_QE_script_w_ASE with ibrav=0."
+        )
+
+    if ensembleCalculation and calculation != 'ensemble':
+        return "When running ensemble calculation, please set calculation to 'ensemble'."
 
     if calculation == 'ensemble':
-        assert inputAtomsDir.endswith('.pwi'), "inputAtomsDir must be a .pwi file with relaxed structure when running ensemble calculation with BEEF-vdW functional"
-        assert input_dft == 'BEEF-vdW', "input_dft must be 'BEEF-vdW' when running ensemble calculation"
+        if not inputAtomsDir.endswith('.pwi'):
+            return "inputAtomsDir must be a .pwi file with relaxed structure when running ensemble calculation with BEEF-vdW functional."
+        if input_dft != 'BEEF-vdW':
+            return "input_dft must be 'BEEF-vdW' when running ensemble calculation."
+
+    if len(listofElements) != len(ppfiles) or not listofElements:
+        return "Invalid listofElements/ppfiles: both lists must be non-empty and have the same length."
 
     disk_io = disk_io or 'none'
+    if ecutrho <= 0:
+        ecutrho = float(ecutwfc) * 4.0
 
     # assemble the pseudopotentials dict from the list of elements and pseudopotentials
     pseudo_dir = var.OTHER_GLOBAL_VARIABLES["PSEUDO_DIR"]
@@ -286,19 +300,49 @@ def write_QE_script_w_ASE(
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
     DirOfInterests = WORKING_DIRECTORY.split('/')[-1]
 
-    tmpinputAtomsDir = inputAtomsDir
-    try:
-        if not os.path.isabs(inputAtomsDir) and not inputAtomsDir.startswith(DirOfInterests) and not inputAtomsDir.startswith(f'./{DirOfInterests}') and not inputAtomsDir.startswith(WORKING_DIRECTORY):
-            inputAtomsDir = os.path.join(WORKING_DIRECTORY, inputAtomsDir)
+    tmpinputAtomsDir = (inputAtomsDir or "").strip()
+    if not tmpinputAtomsDir:
+        return (
+            "Invalid inputAtomsDir: empty path provided. First create or locate an atomic "
+            "structure file (e.g., via init_structure_data to generate a .xyz file) and pass its path."
+        )
 
-        if inputAtomsDir.endswith('.pwi'):
-            inputAtomsDir += '.pwo'
-        atoms = read(inputAtomsDir)
-    except Exception:
-        if os.path.exists(inputAtomsDir):
-            raise ValueError(f"Job {tmpinputAtomsDir} failed or did not converge. Please only use converged jobs.")
-        else:
-            raise ValueError(f"Invalid input atoms directory: {tmpinputAtomsDir}. make sure to supply either absolute path, or relative path starting with './{DirOfInterests}'. Please check the path in canvas and try again.")
+    resolved_path = tmpinputAtomsDir
+    if not os.path.isabs(resolved_path) and not os.path.exists(resolved_path):
+        if (
+            not resolved_path.startswith(DirOfInterests)
+            and not resolved_path.startswith(f'./{DirOfInterests}')
+            and not resolved_path.startswith(WORKING_DIRECTORY)
+        ):
+            resolved_path = os.path.join(WORKING_DIRECTORY, resolved_path)
+
+    if os.path.isdir(resolved_path):
+        return (
+            f"Invalid inputAtomsDir '{tmpinputAtomsDir}': path points to a directory, not a structure file. "
+            "Please pass the filename or path of a .xyz, .traj, or converged .pwi file (e.g., 'Li-bcc.xyz')."
+        )
+
+    if resolved_path.endswith('.pwi'):
+        resolved_path += '.pwo'
+
+    if not os.path.isfile(resolved_path):
+        return (
+            f"Invalid inputAtomsDir '{tmpinputAtomsDir}': file not found at '{resolved_path}'. "
+            f"Make sure to supply either an existing structure filename inside '{WORKING_DIRECTORY}' "
+            "or create the structure file first (e.g., via init_structure_data)."
+        )
+
+    try:
+        atoms = read(resolved_path)
+    except Exception as exc:
+        if tmpinputAtomsDir.endswith('.pwi'):
+            return f"Job {tmpinputAtomsDir} failed or did not converge ({exc}). Please only use converged jobs."
+        return f"Failed to read structure file '{tmpinputAtomsDir}': {exc}. Please check the file format and path."
+
+    # Auto-derive nat and ntyp directly from the loaded ASE Atoms object so they
+    # always match ATOMIC_POSITIONS and ATOMIC_SPECIES written by ASE.
+    nat = len(atoms)
+    ntyp = len(set(atoms.get_chemical_symbols()))
 
     filenameWDir = os.path.join(WORKING_DIRECTORY, filename)
 

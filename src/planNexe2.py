@@ -74,6 +74,7 @@ members = ["DFT_Agent", "HPC_Agent"]
 OPTIONS = members
 MAX_SUPERVISOR_INSPECT_ROUNDS = 3
 MAX_SUPERVISOR_SCHEMA_RETRIES = 2
+MAX_WORKER_TOOL_RETRIES = 2
 
 
 class myStep(BaseModel):
@@ -486,11 +487,39 @@ STRICT SCOPE RULE:
             f.write("\n")
 
     agent_response = None
-    for agent_response in agent.stream(
-        {"messages": [("user", task_formatted)]}, {"configurable": {"thread_id": "1"}, "recursion_limit": 1000}
-    ):
-        agent_response = next(iter(agent_response.values()))
-        print_stream(agent_response, agent_name=name)
+    current_task_prompt = task_formatted
+    max_attempts = MAX_WORKER_TOOL_RETRIES + 1
+
+    for attempt in range(max_attempts):
+        thread_id = f"{name}_{len(past_steps_list)}_{attempt}"
+        try:
+            for chunk in agent.stream(
+                {"messages": [("user", current_task_prompt)]},
+                {"configurable": {"thread_id": thread_id}, "recursion_limit": 1000},
+            ):
+                agent_response = next(iter(chunk.values()))
+                print_stream(agent_response, agent_name=name)
+            break
+        except BadRequestError as exc:
+            retry_msg = (
+                f"[{name} tool-call attempt {attempt + 1}/{max_attempts}] "
+                f"API rejected tool call: {exc}"
+            )
+            print(retry_msg)
+            if var.my_SAVE_DIALOGUE and var.my_WORKING_DIRECTORY:
+                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                    f.write(retry_msg + "\n")
+            if attempt >= MAX_WORKER_TOOL_RETRIES:
+                raise
+            current_task_prompt = (
+                task_formatted
+                + "\n\n[Tool-Call Format Correction: Your previous tool call was rejected by the API "
+                f"with error: {exc}. Inspect CANVAS to check what is already saved, then retry the "
+                "tool call strictly matching the tool's parameter names, types, and required fields.]"
+            )
+
+    if agent_response is None or "messages" not in agent_response or not agent_response["messages"]:
+        raise RuntimeError(f"Worker {name} finished without producing any response messages.")
 
     past_steps_list.append(myStep(step=agent_response["messages"][-1].content, agent=name))
 
@@ -543,6 +572,7 @@ def create_planning_graph(config: dict) -> StateGraph:
         You don't have to use all the members, nor all the capabilities of the members.
         This plan should involve individual atomic tasks that, if executed correctly, will yield the correct answer. Do not add any superfluous steps.
         The result of the final step should be the final answer. Make sure that each step has all the information needed - do not skip steps.
+        Before any step that writes a Quantum ESPRESSO input script, always include an explicit step to create or locate the atomic structure file (e.g., `.xyz` or `.traj`) if no structure file exists yet in `<Working Directory Files>` or `<CANVAS State>`.
 
         Running ensemble calculation with BEEF-vdW functional and analyzing the result can give you uncertainty information.
         To run ensemble calculation, with the same functional you need to first relax the structure, and then with the relaxed structure, use the BEEF-vdW functional and ensemble calculation to get the distribution of energies.

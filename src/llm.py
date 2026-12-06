@@ -42,11 +42,13 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
     """Instantiate a ``ChatOpenAI`` model from the DREAMS configuration dict.
 
     Supports optional per-role model overrides via ``SUPERVISOR_MODEL`` and
-    ``WORKER_MODEL`` keys in ``config`` (falling back to ``LLM_MODEL``). API
-    keys can be provided in ``config["LLM_API_KEY"]`` or via standard
-    environment variables (e.g. ``GROQ_API_KEY``, ``OPENAI_API_KEY``,
-    ``LLM_API_KEY``). Local providers (``ollama``, ``vllm``) work without a
-    real API key.
+    ``WORKER_MODEL`` keys in ``config`` (falling back to ``LLM_MODEL``), and
+    configurable HTTP retry resilience via ``LLM_MAX_RETRIES`` (default ``8``,
+    so transient ``429 RateLimitError`` windows on rate-limited APIs back off
+    cleanly without aborting mid-workflow). API keys can be provided in
+    ``config["LLM_API_KEY"]`` or via standard environment variables (e.g.
+    ``GROQ_API_KEY``, ``OPENAI_API_KEY``, ``LLM_API_KEY``). Local providers
+    (``ollama``, ``vllm``) work without a real API key.
 
     Args:
         config (dict): Configuration dictionary loaded by :func:`src.utils.load_config`.
@@ -68,6 +70,7 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
         )
 
     temperature = float(config.get("LLM_TEMPERATURE", 0.0))
+    max_retries = int(config.get("LLM_MAX_RETRIES", 8))
 
     role_key = f"{role.upper()}_MODEL"
     model = config.get(role_key) or config.get("LLM_MODEL")
@@ -91,6 +94,7 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
         "model": model,
         "api_key": api_key,
         "temperature": temperature,
+        "max_retries": max_retries,
     }
     if base_url:
         kwargs["base_url"] = base_url

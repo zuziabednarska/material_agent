@@ -264,7 +264,20 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
 
 ---
 
+### Krok 13 — Eksperyment 03: weryfikacja płaskiego schematu `Act`, retry i jednostopniowego `DFT_Agent` (branch `test-changes`)
+* **Cel:** Powtórzenie bazowego testu `testMessage` (Groq, `openai/gpt-oss-120b`, `temperature=0.0`, `./pseudos_dummy/Li_pbe.UPF`) po poprawkach z Kroku 12 (`412b4f6`).
+* **Najważniejsze obserwacje (wynik: częściowy sukces / błąd wielkości liter nazwy narzędzia w turze 2, `exit code 1`):**
+  * **Ścisłe przestrzeganie 1 kroku przez `DFT_Agent` — potwierdzone w 100%:** w turze 1 agent wykonał wyłącznie Krok 1 (`init_structure_data` → `write_my_canvas` → `Li-bcc.xyz`), natychmiast się zatrzymał i oddał sterowanie `Supervisor` (nie przeskoczył do kroków 2–3).
+  * **Zero ostrzeżeń `PydanticSerializationUnexpectedValue`:** przełączenie na `method="function_calling"` całkowicie wyeliminowało ostrzeżenia z `completions.parse()`.
+  * **Płaski schemat `Act` zadziałał poprawnie:** w obu turach argumenty JSON (`action_type="plan"`, `steps=[...]`) były w 100% poprawne i zawierały już prawdziwą nazwę `Li-bcc.xyz` z `CANVAS`/dysku.
+  * **Nowo wykryty błąd do poprawy:** w turze 2 pod `method="function_calling"` model wygenerował nazwę funkcji małymi literami **`"act"`** zamiast z dużej litery **`"Act"`** (jak nazwa klasy Pydantic). Groq waliduje nazwy narzędzi z rozróżnianiem wielkości liter i odrzucił wszystkie 3 próby (1 bazowa + 2 retry, deterministycznie przy `temperature=0.0`) błędem `400 BadRequestError: tool_use_failed`. W kolejnym kroku wystarczy wrócić do `method="json_schema"` z naszym nowym, płaskim schematem bez `anyOf` (gdzie nazwa narzędzia w ogóle nie istnieje) oraz poprawić kosmetyczny licznik prób w logu retry (`3/2`).
+  * **Pełne logi zachowane w osobnym folderze:** `runs/2026-12-06_21-03-15_testMessage_gpt-oss-120b/` (`4` udane wywołania LLM, `13 302` in / `630` out / `13 932` total, czas `98.75 s`).
+* **Szczegółowy raport (po angielsku):** → [Experiment 03 — Verification of Flat `Act` Schema, Retry Guard & Single-Step `DFT_Agent` Scoping (Groq, `openai/gpt-oss-120b`)](experiments/03_flat_schema_single_step_groq.md)
+
+---
+
 ## 3. Załączniki — raporty z eksperymentów
 
 1. [Experiment 01 — First DREAMS Dry Run (Groq, `openai/gpt-oss-120b`)](experiments/01_dry_run_groq.md) — weryfikacja pętli Plan-and-Execute (`testMessage`) bez HPC i Quantum ESPRESSO.
 2. [Experiment 02 — Post-Refactor Verification: Grounded `Supervisor`, Full Token Telemetry & Isolated Run Folders (Groq, `openai/gpt-oss-120b`)](experiments/02_grounded_supervisor_groq.md) — powtórzenie `testMessage` po Krokach 7–10; potwierdzenie braku halucynacji (`ReadFiles`), pełnego zliczania tokenów i izolowanych folderów oraz diagnoza błędu schematu `anyOf` (`400 json_validate_failed`).
+3. [Experiment 03 — Verification of Flat `Act` Schema, Retry Guard & Single-Step `DFT_Agent` Scoping (Groq, `openai/gpt-oss-120b`)](experiments/03_flat_schema_single_step_groq.md) — powtórzenie `testMessage` po Kroku 12; potwierdzenie ścisłego 1 kroku `DFT_Agent`, braku ostrzeżeń Pydantic i poprawnego płaskiego JSON `Act` oraz diagnoza kolizji wielkości liter narzędzia `'act'` vs `'Act'` pod `method="function_calling"`.

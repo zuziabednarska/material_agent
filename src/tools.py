@@ -8,8 +8,9 @@ Important documentation note:
     and in standard ``#`` comments.
 
 Active tool groups bound in :func:`src.planNexe2.create_planning_graph`:
-    1. **Common CANVAS tools** (bound to ``Supervisor`` [read-only], ``DFT_Agent``,
-       and ``HPC_Agent``):
+    1. **Common CANVAS tools** (bound to ``DFT_Agent`` and ``HPC_Agent``;
+       ``Supervisor`` receives live read-only ``CANVAS`` snapshots and on-demand
+       ``ReadFiles`` inspection directly in :mod:`src.planNexe2`):
        ``inspect_my_canvas``, ``read_my_canvas``, ``write_my_canvas``.
     2. **DFT structure & input generation tools** (bound to ``DFT_Agent``):
        ``init_structure_data``, ``generateSurface_and_getPossibleSite``,

@@ -95,11 +95,49 @@ class myCANVAS():
             return "Canvas is empty"
         notFoundMsg = f"Key '{key}' not found. Please choose from {list(self.canvas.keys())}"
 
-        if key == "finished_job_list":
+        if key == "finished_job_list" and key in self.canvas:
             returning_finished_job_list = {i: job for i, job in enumerate(self.canvas[key])}
             return repr(returning_finished_job_list)
 
         return f"{self.canvas.get(key, notFoundMsg)}"
+
+    def snapshot(self, max_chars: int = 4000, max_value_chars: int = 800) -> str:
+        """Return a bounded, human-readable snapshot of all keys/values on the canvas.
+
+        Used to give ``Supervisor`` direct read-only visibility into the shared
+        blackboard on every turn without extra tool calls.
+
+        Args:
+            max_chars (int): Maximum total length of the formatted snapshot.
+            max_value_chars (int): Maximum length per individual key value before truncation.
+
+        Returns:
+            str: Formatted summary of the current canvas contents, or ``"(empty)"``.
+        """
+        if not self.canvas:
+            return "(empty)"
+
+        lines = []
+        for key, value in self.canvas.items():
+            if key == "finished_job_list" and isinstance(value, list):
+                rendered = repr({i: job for i, job in enumerate(value)})
+            else:
+                rendered = repr(value)
+
+            if len(rendered) > max_value_chars:
+                rendered = (
+                    rendered[:max_value_chars]
+                    + f"... [truncated ({len(rendered)} chars total); use ReadFiles with canvas_keys=['{key}']]"
+                )
+            lines.append(f"- {key}: {rendered}")
+
+        result = "\n".join(lines)
+        if len(result) > max_chars:
+            result = (
+                result[:max_chars]
+                + f"\n... [canvas snapshot truncated ({len(result)} chars total); use ReadFiles canvas_keys to inspect specific keys]"
+            )
+        return result
 
     def write(self, key, value, overwrite=False):
         """Store ``value`` under ``key`` and persist the canvas to disk.

@@ -1,10 +1,11 @@
-"""Utility functions for configuration loading, token accounting, convergence analysis, SLURM templates, and SQLite.
+"""Utility functions for configuration loading, token accounting, workspace inspection, convergence analysis, SLURM templates, and SQLite.
 
 Provides supporting helpers used across ``invoke.py``, ``src/tools.py``, and
 ``src/planNexe2.py``, including YAML config loading into ``src.var``, safe boolean
-parsing, centralized deduplicated LLM token usage tracking/reporting, DFT
-convergence parameter selection, BEEF-vdW ensemble parsing, ``pysqa`` SLURM
-template generation, and ``resource_suggestions.db`` management.
+parsing, centralized deduplicated LLM token usage tracking/reporting, sandboxed
+read-only working-directory inspection for ``Supervisor``, DFT convergence
+parameter selection, BEEF-vdW ensemble parsing, ``pysqa`` SLURM template
+generation, and ``resource_suggestions.db`` management.
 """
 
 import os
@@ -17,6 +18,16 @@ import yaml
 from ase.io import read
 
 from src import var
+
+INTERNAL_WORKING_DIR_FILES = {
+    "his.txt",
+    "status.txt",
+    "canvas.pickle",
+    "canvas.pickle.txt",
+    "token_usage.json",
+    "resource_suggestions.db",
+}
+INTERNAL_WORKING_DIR_SKIP_DIRS = {"__pycache__", "out", ".git"}
 
 
 def parse_bool(value: Any, default: bool = False) -> bool:
@@ -45,6 +56,128 @@ def parse_bool(value: Any, default: bool = False) -> bool:
         if normalized in {"false", "0", "no", "off", ""}:
             return False
     raise ValueError(f"Cannot parse boolean value from: {value!r}")
+
+
+def list_working_dir_files(working_dir: Optional[str] = None, max_files: int = 80) -> str:
+    """List artifact files currently present in ``working_dir`` for Supervisor grounding.
+
+    Excludes internal bookkeeping files (``his.txt``, ``status.txt``,
+    ``canvas.pickle*``, ``token_usage.json``, ``resource_suggestions.db``) and
+    Quantum ESPRESSO binary scratch directories (``out/``).
+
+    Args:
+        working_dir (str | None): Target directory; defaults to ``var.my_WORKING_DIRECTORY``.
+        max_files (int): Maximum number of files listed before truncating.
+
+    Returns:
+        str: Bulleted list of relative paths with byte sizes, or a placeholder if empty.
+    """
+    target_dir = working_dir or var.my_WORKING_DIRECTORY
+    if not target_dir or not os.path.isdir(target_dir):
+        return "(working directory not available)"
+
+    found = []
+    for root, dirs, files in os.walk(target_dir):
+        dirs[:] = sorted(
+            d for d in dirs if not d.startswith(".") and d not in INTERNAL_WORKING_DIR_SKIP_DIRS
+        )
+        for fname in sorted(files):
+            if fname.startswith("."):
+                continue
+            rel_path = os.path.relpath(os.path.join(root, fname), target_dir)
+            if rel_path in INTERNAL_WORKING_DIR_FILES:
+                continue
+            full_path = os.path.join(root, fname)
+            try:
+                size_bytes = os.path.getsize(full_path)
+            except OSError:
+                size_bytes = 0
+            found.append((rel_path, size_bytes))
+
+    if not found:
+        return "(no artifact files generated yet)"
+
+    found.sort(key=lambda item: item[0])
+    lines = [f"- {rel_path} ({size_bytes} bytes)" for rel_path, size_bytes in found[:max_files]]
+    if len(found) > max_files:
+        lines.append(f"... ({len(found) - max_files} more files omitted)")
+    return "\n".join(lines)
+
+
+def read_working_file(
+    filename: str,
+    working_dir: Optional[str] = None,
+    max_chars: int = 6000,
+) -> str:
+    """Safely read a text artifact file inside ``working_dir`` (sandboxed read-only).
+
+    Accepts either a path relative to ``working_dir`` (e.g. ``"Li_bcc_scfs.pwi"``)
+    or a path whose resolved realpath falls inside ``working_dir`` (e.g.
+    ``"./runs/test_dry_run/Li-bcc.xyz"`` stored on ``CANVAS``). Rejects path
+    traversal outside ``working_dir`` and binary files. Truncates very large text
+    files using a head+tail window so both headers and final energies/errors remain visible.
+
+    Args:
+        filename (str): File path to inspect.
+        working_dir (str | None): Sandbox root directory; defaults to ``var.my_WORKING_DIRECTORY``.
+        max_chars (int): Maximum character count returned for a single file.
+
+    Returns:
+        str: File contents (possibly head+tail truncated) or a descriptive error string.
+    """
+    target_dir = working_dir or var.my_WORKING_DIRECTORY
+    if not target_dir or not os.path.isdir(target_dir):
+        return "Error: Working directory is not initialized."
+
+    raw_name = (filename or "").strip()
+    if not raw_name:
+        return "Error: Empty filename."
+
+    base_dir = os.path.realpath(target_dir)
+    candidates = []
+    if os.path.isabs(raw_name):
+        candidates.append(os.path.realpath(raw_name))
+    else:
+        candidates.append(os.path.realpath(os.path.join(base_dir, raw_name)))
+        cwd_candidate = os.path.realpath(os.path.abspath(raw_name))
+        if cwd_candidate not in candidates:
+            candidates.append(cwd_candidate)
+
+    allowed_candidates = [
+        p for p in candidates if os.path.commonpath([base_dir, p]) == base_dir
+    ]
+    if not allowed_candidates:
+        return f"Error: Access denied for '{filename}'. Path must stay inside working directory."
+
+    target_path = next((p for p in allowed_candidates if os.path.isfile(p)), None)
+    if target_path is None:
+        return f"Error: File '{filename}' not found in working directory."
+
+    max_read_bytes = 2 * 1024 * 1024
+    file_size = os.path.getsize(target_path)
+    with open(target_path, "rb") as f:
+        if file_size <= max_read_bytes:
+            raw_bytes = f.read()
+        else:
+            head_bytes = f.read(max_read_bytes // 2)
+            f.seek(max(0, file_size - max_read_bytes // 2))
+            tail_bytes = f.read(max_read_bytes // 2)
+            raw_bytes = head_bytes + b"\n... [binary/byte middle omitted] ...\n" + tail_bytes
+
+    if b"\x00" in raw_bytes:
+        return f"Error: '{filename}' appears to be a binary file and cannot be displayed as text."
+
+    text = raw_bytes.decode("utf-8", errors="replace")
+    if len(text) > max_chars:
+        head_len = int(max_chars * 0.6)
+        tail_len = max_chars - head_len
+        omitted = len(text) - max_chars
+        text = (
+            text[:head_len]
+            + f"\n... [truncated {omitted} chars out of {len(text)} total] ...\n"
+            + text[-tail_len:]
+        )
+    return text
 
 
 def reset_token_usage() -> None:

@@ -190,6 +190,36 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
 
 ---
 
+### Krok 9 — Naprawa halucynacji `Supervisor`: wgląd w `CANVAS`, dostęp do plików i pętla inspekcji `ReadFiles` (branch `cleanup-and-logic-fixes`)
+* **Dlaczego?**  
+  W `Experiment 01` mimo poprawnie wygenerowanego przez ASE pliku `Li_bcc_scfs.pwi` (`ibrav = 0`, `nat = 2`, `3.49 Å`, `K_POINTS 19 19 19`), `Supervisor` w końcowej odpowiedzi (`Response`) **zhalucynował z pamięci błędny skrypt QE** (`ibrav = 1`, `celldm(1) = 3.51` myląc Bohry z angstremami, `K_POINTS 8 8 8`). Przyczyną były trzy wady architektury:
+  1. W `src/planNexe2.py` łańcuch `llm.bind_tools(supervisor_tools).with_structured_output(Act)` był niespójny — `with_structured_output(Act)` nadpisywał podpięte narzędzia (generując ostrzeżenie `PydanticSerializationUnexpectedValue`), a `supervisor_chain_node` wykonywał wyłącznie pojedyncze `chain.invoke(state)` bez żadnej pętli narzędziowej.
+  2. `Supervisor` był całkowicie ślepy na rzeczywisty stan `CANVAS` oraz na pliki obecne w `WORKING_DIRECTORY` — dostawał jedynie jednozdaniowe streszczenia od agentów roboczych (`past_steps`).
+  3. Prompt systemowy `Supervisor` zawierał sprzeczne instrukcje dotyczące `CANVAS` i nie zabraniał wymyślania zawartości plików z pamięci.
+* **Zaimplementowane zmiany w kodzie (przy wsparciu agenta AI):**
+  1. **`src/myCANVAS.py`:**
+     * Naprawiłam ukryty błąd `KeyError` w `myCANVAS.read("finished_job_list")` przy braku tego klucza na `CANVAS`.
+     * Dodałam metodę `myCANVAS.snapshot(max_chars=4000, max_value_chars=800)` generującą zwięzły, bezpiecznie przycinany zrzut całej tablicy `CANVAS` (z zachowaniem indeksowania `finished_job_list`).
+  2. **`src/utils.py` (bezpieczny, tylko-do-odczytu dostęp do plików roboczych):**
+     * Dodałam `list_working_dir_files(working_dir, max_files=80)` — wypisuje rzeczywiste pliki artefaktów (`.pwi`, `.pwo`, `.xyz`, `.csv` itd.) wraz z rozmiarami, odfiltrowując pliki techniczne (`his.txt`, `status.txt`, `canvas.pickle*`, `token_usage.json`, `resource_suggestions.db`) oraz binarny katalog roboczy QE `out/`.
+     * Dodałam `read_working_file(filename, working_dir, max_chars=6000)` — **ścisły sandbox** pilnujący przez `os.path.realpath` i `os.path.commonpath`, aby `Supervisor` mógł czytać wyłącznie pliki z wnętrza `WORKING_DIRECTORY` (blokuje path traversal typu `../../etc/passwd` czy odczyt `config/local.yaml` z kluczami API), obsługuje zarówno ścieżki względne, jak i zapisane w `CANVAS`, odrzuca pliki binarne oraz przycina bardzo długie pliki metodą **head+tail (60% / 40%)**, aby w długich logach `.pwo` zachować zarówno nagłówek, jak i końcową energię / `JOB DONE`.
+  3. **`src/planNexe2.py`:**
+     * Usunęłam zepsute `.bind_tools(supervisor_tools)` (eliminując ostrzeżenie Pydantic i konflikt z `with_structured_output`).
+     * Rozszerzyłam schemat `Act` o nową akcję **`ReadFiles(filenames, canvas_keys, reason)`** obok `Plan` i `Response` oraz dodałam schemat bezpieczeństwa **`FinalAct(Plan | Response)`**. Dzięki temu w zwykłych turach planowania `Supervisor` nie marnuje dodatkowych wywołań LLM (ma już na żywo wstrzyknięty `<CANVAS State>` i `<Working Directory Files>`), a gdy chce zweryfikować lub zacytować prawdziwy plik (np. `.pwi` / `.pwo`) przed odpowiedzią końcową lub w trakcie refleksji, wybiera `ReadFiles`.
+     * W `supervisor_chain_node` zaimplementowałam ograniczoną pętlę inspekcji (`MAX_SUPERVISOR_INSPECT_ROUNDS = 3`): wykonuje żądania `ReadFiles` lokalnie w Pythonie (z deduplikacją już przeczytanych plików i logowaniem do `his.txt`), dopisuje prawdziwą zawartość plików do sekcji `<Inspected Files>`, zlicza tokeny każdego wywołania LLM pod nazwą `Supervisor`, a po osiągnięciu limitu rund przełącza na `final_chain` (`FinalAct`), uniemożliwiając zapętlenie się nawet małym lokalnym modelom.
+     * Zaktualizowałam prompt systemowy `Supervisor`: przeniosłam sekcje dynamiczne (`<Current State>`, `<CANVAS State>`, `<Working Directory Files>`, `<Inspected Files>`) na koniec promptu (przyjazne dla *prefix caching*), usunęłam sprzeczne reguły o `CANVAS` oraz dodałam twardą regułę **anty-halucynacyjną** (zakaz wymyślania zawartości plików i parametrów z pamięci + obowiązek użycia `ReadFiles` przed zacytowaniem lub podsumowaniem zawartości wygenerowanego pliku w `Response`).
+  4. **`src/tools.py`:** zaktualizowałam docstring modułu, aby odzwierciedlał nowy sposób dostępu `Supervisor` do `CANVAS` i plików roboczych.
+* **Wynik weryfikacji:**
+  * Kompilacja `py_compile` przeszła bez błędów na wszystkich 8 plikach Pythona; `create_planning_graph` kompiluje się czysto bez ostrzeżeń `PydanticSerializationUnexpectedValue`.
+  * Testy jednostkowo-integracyjne (offline, w środowisku `dreams`) potwierdziły:
+    * brak `KeyError` w `CANVAS.read("finished_job_list")` oraz poprawne działanie `CANVAS.snapshot()`,
+    * poprawne filtrowanie `list_working_dir_files()` (pomija pliki wewnętrzne i `out/*.wfc`),
+    * skuteczność sandboxa `read_working_file()` (blokuje `../../etc/passwd` oraz pliki spoza `WORKING_DIRECTORY`, wykrywa pliki binarne, poprawnie stosuje przycinanie head+tail na dużym `.pwo`),
+    * pełny przepływ `ReadFiles` → wczytanie realnego `Li_bcc_scfs.pwi` i wpisu `CANVAS` → ugruntowane `Response` z dokładnym zliczeniem tokenów obu wywołań `Supervisor` (2 wywołania, 0 duplikatów) i zapisem do `his.txt`,
+    * poprawne wymuszenie zakończenia przez `final_chain` (`FinalAct`) po osiągnięciu `MAX_SUPERVISOR_INSPECT_ROUNDS = 3`.
+
+---
+
 ## 3. Załączniki — raporty z eksperymentów
 
 1. [Experiment 01 — First DREAMS Dry Run (Groq, `openai/gpt-oss-120b`)](experiments/01_dry_run_groq.md) — weryfikacja pętli Plan-and-Execute (`testMessage`) bez HPC i Quantum ESPRESSO.

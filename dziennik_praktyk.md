@@ -378,6 +378,39 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
   * **Reguła naukowa dla `temperature = 0.0`:** przy ścisłej deterministyczności należy ograniczać budżet rozumowania modeli myślących (`reasoning_effort='low'` dla `gpt-oss:20b`, `'none'` dla `qwen3:14b`), co eliminuje pętle bez podnoszenia temperatury.
 * **Szczegółowy raport porównawczy (po angielsku):** → [Experiment 09 — Comparative Benchmark: Local 20B Before vs After Code Fixes vs Local 14B (`temperature = 0.0`)](experiments/09_comparison_20b_before_after_vs_14b.md)
 
+### Krok 20 — Podawanie własnego promptu (zadania) z linii poleceń w `invoke.py`
+* **Dlaczego?**  
+  Dotychczas wybór zadania wymagał edycji `TASK_NAME` w pliku YAML lub dopisywania nowych promptów bezpośrednio w `invoke.py`. Aby móc szybko testować własne zadania (oraz docelowo przekazywać prompty ze skryptów testowych lub na klastrze HPC) bez modyfikowania kodu ani konfiguracji, dodałam obsługę argumentów wiersza poleceń opartą o `argparse`.
+* **Zaimplementowane zmiany w `invoke.py` (przy wsparciu agenta AI):**
+  * Zastąpiłam ręczne parsowanie `sys.argv` funkcjami `parse_args()` i `resolve_task()`, udostępniając:
+    * opcjonalny argument pozycyjny `prompt` (np. `python invoke.py "please generate a single input script for Li BCC structure"`),
+    * opcjonalną flagę `-p` / `--prompt` (równoważną argumentowi pozycyjnemu),
+    * opcjonalną flagę `-t` / `--task` do wyboru gotowego zadania ze słownika `TASKS` (np. `userMessage_6`),
+    * dotychczasową flagę `-c` / `--config` do wyboru pliku YAML.
+  * **Priorytet wyboru zadania:** własny prompt z CLI (`task_name="custom_prompt"`, `prompt_source="cli_prompt"`) → `--task` z CLI (`prompt_source="cli_task"`) → domyślnie `TASK_NAME` z konfiguracji, z fallbackiem na `testMessage` (`prompt_source="config"`).
+  * Dodałam walidację konfliktujących flag oraz pustych promptów i zapisałam pole `prompt_source` w `run_metadata.json` oraz `token_usage.json`.
+  * Zaktualizowałam docstring modułu oraz pomoc `python invoke.py --help` o przykłady użycia.
+* **Przykłady uruchomienia z linii poleceń:**
+  ```bash
+  # 1. Domyślne zadanie z configu (TASK_NAME, domyślnie testMessage):
+  python invoke.py --config ollama.yaml
+
+  # 2. Własny prompt jako argument pozycyjny w cudzysłowie:
+  python invoke.py --config ollama.yaml "please generate a single input script for Li BCC structure with kspacing 0.1 and ecutwfc 40"
+
+  # 3. Alternatywnie z flagą -p / --prompt:
+  python invoke.py --config ollama.yaml -p "generate a QE script for Li BCC"
+
+  # 4. Wybór gotowego zadania z TASKS bez edycji YAML:
+  python invoke.py --config ollama.yaml --task userMessage_6
+
+  # 5. Pomoc:
+  python invoke.py --help
+  ```
+* **Wynik weryfikacji:**
+  * `py_compile` przeszedł bez błędów na `invoke.py` w środowisku `dreams`.
+  * Testy jednostkowe (offline) potwierdziły poprawne działanie wszystkich wariantów (brak argumentów → domyślny `testMessage` / `TASK_NAME`, prompt pozycyjny przed i po `--config`, `-p`/`--prompt`, `-t`/`--task`) oraz odrzucanie pustych lub sprzecznych argumentów (`ValueError`).
+
 ---
 
 ## 3. Załączniki — raporty z eksperymentów

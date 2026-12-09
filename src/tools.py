@@ -36,6 +36,7 @@ import contextlib
 import io
 import json
 import os
+import re
 import sqlite3
 import time
 from copy import deepcopy
@@ -293,12 +294,23 @@ def write_QE_script_w_ASE(
         ecutrho = float(ecutwfc) * 4.0
 
     # assemble the pseudopotentials dict from the list of elements and pseudopotentials
-    pseudo_dir = var.OTHER_GLOBAL_VARIABLES["PSEUDO_DIR"]
+    pseudo_dir = var.OTHER_GLOBAL_VARIABLES.get("PSEUDO_DIR")
+    if not pseudo_dir:
+        return "PSEUDO_DIR is not configured in config."
+    resolved_pseudo_dir = os.path.abspath(os.path.expanduser(str(pseudo_dir).strip()))
     pseudopotentials = {}
     for element, pseudo in zip(listofElements, ppfiles):
-        if not os.path.exists(os.path.join(pseudo_dir, pseudo)):
+        cleaned_pseudo = (pseudo or "").strip()
+        candidate_path = os.path.join(resolved_pseudo_dir, cleaned_pseudo)
+        if os.path.isabs(cleaned_pseudo):
+            basename = os.path.basename(cleaned_pseudo)
+            flat_candidate = os.path.join(resolved_pseudo_dir, basename)
+            if os.path.isfile(flat_candidate) and os.path.realpath(cleaned_pseudo) == os.path.realpath(flat_candidate):
+                cleaned_pseudo = basename
+                candidate_path = flat_candidate
+        if not cleaned_pseudo or not os.path.isfile(candidate_path) or os.path.getsize(candidate_path) == 0:
             return f"Invalid pseudopotential file: {pseudo}. Make sure to supply the correct pseudopotential file name."
-        pseudopotentials[element] = pseudo
+        pseudopotentials[element] = cleaned_pseudo
 
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
     DirOfInterests = WORKING_DIRECTORY.split('/')[-1]
@@ -368,7 +380,7 @@ def write_QE_script_w_ASE(
               'calculation': calculation,
               'restart_mode': restart_mode,
               'prefix': prefix,
-              'pseudo_dir': pseudo_dir,
+              'pseudo_dir': resolved_pseudo_dir,
               'outdir': './out',
               'disk_io': disk_io,
               'ibrav': ibrav,
@@ -402,26 +414,60 @@ def write_QE_script_w_ASE(
     return f"Quantum Espresso input script is written to {filename}"
 
 
+def _extract_element_from_upf(filename: str) -> str:
+    """Extract normalized element symbol from a Quantum ESPRESSO ``.UPF`` filename.
+
+    Supports standard SSSP, PSlibrary, GBRV, and ONCVPSP naming conventions
+    where the element symbol may be in any letter case and separated by ``.``,
+    ``_``, or ``-`` (e.g. ``Al.pbe-n-kjpaw_psl.1.0.0.UPF``,
+    ``li_pbe_v1.4.uspp.F.UPF``, ``Hf-sp.oncvpsp.upf``).
+    """
+    base = os.path.basename(filename)
+    if not base.lower().endswith(".upf"):
+        return ""
+    stem = base[:-4]
+    prefix = re.split(r"[._-]", stem, maxsplit=1)[0]
+    if not prefix or not prefix.isalpha():
+        return ""
+    return prefix.capitalize()
+
+
 @tool
 def find_pseudopotential(element: str) -> str:
     """Return the pseudopotential file path for given element symbol."""
-    spList = []
-    pseudo_dir = var.OTHER_GLOBAL_VARIABLES["PSEUDO_DIR"]
+    target_element = (element or "").strip().capitalize()
+    if not target_element:
+        return "Could not find pseudopotential: empty element symbol."
+
+    pseudo_dir = var.OTHER_GLOBAL_VARIABLES.get("PSEUDO_DIR")
     if not pseudo_dir:
         raise ValueError("PSEUDO_DIR is not configured in config.")
-    for roots, dirs, files in os.walk(f'{pseudo_dir}'):
-        for file in files:
-            if element == file.split('_')[0].capitalize():
-                spList.append(file)
 
+    resolved_pseudo_dir = os.path.abspath(os.path.expanduser(str(pseudo_dir).strip()))
+    if not os.path.isdir(resolved_pseudo_dir):
+        return f"Pseudopotential directory does not exist: {resolved_pseudo_dir}"
+
+    spList = []
+    for root, _, files in os.walk(resolved_pseudo_dir):
+        for file in files:
+            if _extract_element_from_upf(file) != target_element:
+                continue
+            full_path = os.path.join(root, file)
+            try:
+                if os.path.isfile(full_path) and os.path.getsize(full_path) > 0:
+                    spList.append(os.path.relpath(full_path, resolved_pseudo_dir))
+            except OSError:
+                continue
+
+    spList.sort()
     if len(spList) > 0:
-        ans = f'The pseudopotential file for {element} is:\n'
+        ans = f'The pseudopotential file for {target_element} is:\n'
         for sp in spList:
             ans += f'{sp}\n'
-        ans += f'under {pseudo_dir}'
+        ans += f'under {resolved_pseudo_dir}'
         return ans
     else:
-        return f"Could not find pseudopotential for {element}"
+        return f"Could not find pseudopotential for {target_element}"
 
 
 @tool

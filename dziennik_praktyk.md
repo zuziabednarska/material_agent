@@ -430,6 +430,23 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
   * Test dla pustego folderu z `auto_download=False` poprawnie zgłosił czytelny błąd `FileNotFoundError`.
   * `git status -u pseudos/` potwierdził, że żaden ze 103 pobranych plików `.UPF` nie trafia do Gita.
 
+### Krok 22 — Naprawa wyszukiwania pseudopotencjałów (`find_pseudopotential`) i zapisu `pseudo_dir` pod paczkę SSSP
+* **Dlaczego?**  
+  Dotychczasowa funkcja `find_pseudopotential` w `src/tools.py` rozpoznawała symbol pierwiastka wyłącznie przez `file.split('_')[0].capitalize()` i nie sprawdzała rozszerzenia pliku. W prawdziwej paczce **SSSP PBE Efficiency v1.3.0** występują cztery konwencje nazewnictwa (z kropką, np. `Al.pbe-n-kjpaw_psl.1.0.0.UPF`, `C.pbe-...`, `O.pbe-...`; z podkreślnikiem, np. `Ca_pbe_v1.uspp.F.UPF`; z myślnikiem, np. `Hf-sp.oncvpsp.upf`; oraz małymi literami, np. `li_pbe_v1.4.uspp.F.UPF`, `pt_pbe_v1.4.uspp.F.UPF`), przez co większość pierwiastków nie była znajdowana. Dodatkowo `write_QE_script_w_ASE` wpisywało do pliku `.pwi` względną ścieżkę `pseudo_dir = './pseudos'`, co psułoby uruchamianie `pw.x` z wnętrza folderu uruchomienia `runs/<folder_runa>/`.
+* **Zaimplementowane zmiany w `src/tools.py` (przy wsparciu agenta AI):**
+  * Dodałam funkcję pomocniczą `_extract_element_from_upf()`, która akceptuje wyłącznie pliki z rozszerzeniem `.UPF`/`.upf` (ignorując m.in. `README.md`, `.json`, `.DS_Store`), ucina rozszerzenie, dzieli nazwę po pierwszym separatorze `.`, `_` lub `-` (`re.split(r"[._-]", stem, maxsplit=1)[0]`) i normalizuje symbol pierwiastka (`.capitalize()`).
+  * W `find_pseudopotential()` (bez zmiany docstringa `@tool`):
+    * normalizuję przekazany symbol pierwiastka (`.strip().capitalize()`), dzięki czemu działają warianty typu `"li"`, `"LI"`, `" Li "`,
+    * rozwiązuję `PSEUDO_DIR` przez `os.path.abspath(os.path.expanduser(...))`, sprawdzam istnienie katalogu i pomijam puste (0-bajtowe) pliki,
+    * zwracam deterministycznie posortowane ścieżki względne względem `PSEUDO_DIR` (spójnie z walidacją w `write_QE_script_w_ASE`, także przy ewentualnych podfolderach).
+  * W `write_QE_script_w_ASE()`:
+    * zapisuję w `.pwi` ścieżkę absolutną `pseudo_dir` (`os.path.abspath(os.path.expanduser(...))`), dzięki czemu Quantum ESPRESSO (`pw.x`) odnajdzie pseudopotencjały niezależnie od katalogu roboczego,
+    * odrzucam puste (0-bajtowe) pliki `.UPF` oraz automatycznie normalizuję sytuację, gdy model LLM przekaże pełną ścieżkę pliku z `PSEUDO_DIR` zamiast samej nazwy pliku.
+* **Wynik weryfikacji:**
+  * `py_compile` przeszedł bez błędów na `src/tools.py`.
+  * Test automatyczny potwierdził **100% skuteczności (103 / 103 plików `.UPF` z SSSP PBE Efficiency v1.3.0)** — w tym wszystkie warianty separatorów (`.`, `_`, `-`), wielkości liter (`li`, `LI`, `Hf`, `Al`, `C`, `O`, `Si`, `Ca`, `Pt`) oraz ignorowanie `README.md` i pustych plików 0-bajtowych.
+  * Test end-to-end `write_QE_script_w_ASE` potwierdził zapis pełnej ścieżki `pseudo_dir` w `.pwi`, normalizację pełnej ścieżki pliku do samej nazwy w `ATOMIC_SPECIES` oraz poprawne parsowanie wygenerowanego pliku przez `ase.io.read(..., format='espresso-in')`.
+
 ---
 
 ## 3. Załączniki — raporty z eksperymentów

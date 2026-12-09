@@ -20,7 +20,10 @@ config/local.yaml
 # DREAMS runtime outputs & local test artifacts
 log/
 runs/
-pseudos_dummy/
+pseudos/*
+!pseudos/README.md
+*.UPF
+*.upf
 *.db
 *.sqlite
 *.pickle

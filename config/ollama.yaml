@@ -28,8 +28,9 @@ LLM_TIMEOUT: 120
 # Prompt/task selector ('testMessage' runs the standard dry run without HPC/QE)
 TASK_NAME: 'testMessage'
 
-# Local dummy pseudopotential directory
-PSEUDO_DIR: './pseudos_dummy'
+# Pseudopotential directory (SSSP PBE Efficiency v1.3.0 auto-downloaded on first run if empty)
+PSEUDO_DIR: './pseudos'
+AUTO_DOWNLOAD_PSEUDOS: true
 
 # Base directory for non-destructive per-run folders
 RUNS_DIR: './runs'

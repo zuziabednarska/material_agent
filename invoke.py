@@ -8,11 +8,14 @@ Execution flow:
     2. Resolves the prompt to execute: a custom CLI prompt string takes
        precedence over ``--task <name>``, which in turn overrides ``TASK_NAME``
        from config (defaulting to ``testMessage`` when unspecified).
-    3. Creates a fresh, unique timestamped run folder inside ``RUNS_DIR``
+    3. Ensures ``PSEUDO_DIR`` contains real ``.UPF`` pseudopotential files
+       (automatically downloading SSSP PBE Efficiency v1.3.0 on first run when
+       ``AUTO_DOWNLOAD_PSEUDOS`` is enabled).
+    4. Creates a fresh, unique timestamped run folder inside ``RUNS_DIR``
        (or legacy ``WORKING_DIR``) without deleting previous experiments, and
        initializes ``resource_suggestions.db``, ``run_metadata.json``,
        ``CANVAS``, and token usage counters inside that folder.
-    4. Compiles the LangGraph Plan-and-Execute workflow via
+    5. Compiles the LangGraph Plan-and-Execute workflow via
        :func:`src.planNexe2.create_planning_graph` and streams the prompt
        through the graph, saving all logs and artifacts inside the run folder
        (``agent_stream.log``, ``his.txt``, ``token_usage.json``,
@@ -36,6 +39,7 @@ from src.myCANVAS import CANVAS
 from src.planNexe2 import create_planning_graph as create_graph
 from src.utils import (
     create_run_directory,
+    ensure_pseudopotentials,
     format_token_usage_summary,
     get_git_metadata,
     initialize_database,
@@ -247,6 +251,14 @@ if __name__ == "__main__":
 
     task_name, selected_task, prompt_source = resolve_task(args, config, TASKS)
     save_dialogue = parse_bool(config.get("SAVE_DIALOGUE", True), default=True)
+    pseudo_dir_cfg = config.get("PSEUDO_DIR") or "./pseudos"
+    auto_download_pseudos = parse_bool(config.get("AUTO_DOWNLOAD_PSEUDOS", True), default=True)
+    resolved_pseudo_dir = ensure_pseudopotentials(
+        pseudo_dir_cfg,
+        auto_download=auto_download_pseudos,
+    )
+    config["PSEUDO_DIR"] = resolved_pseudo_dir
+    var.OTHER_GLOBAL_VARIABLES["PSEUDO_DIR"] = resolved_pseudo_dir
     provider = config.get("LLM_PROVIDER", "openai_compatible")
     model_name = config.get("LLM_MODEL")
     print(f"Selected task: {task_name} (source={prompt_source}, provider={provider}, model={model_name})")

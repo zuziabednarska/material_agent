@@ -411,6 +411,25 @@ Na tym etapie robię krótkie rozeznanie i sprawdzam, czy projekt w ogóle dzia�
   * `py_compile` przeszedł bez błędów na `invoke.py` w środowisku `dreams`.
   * Testy jednostkowe (offline) potwierdziły poprawne działanie wszystkich wariantów (brak argumentów → domyślny `testMessage` / `TASK_NAME`, prompt pozycyjny przed i po `--config`, `-p`/`--prompt`, `-t`/`--task`) oraz odrzucanie pustych lub sprzecznych argumentów (`ValueError`).
 
+### Krok 21 — Automatyczne pobieranie prawdziwych pseudopotencjałów SSSP PBE Efficiency i usunięcie `pseudos_dummy`
+* **Dlaczego?**  
+  Dotychczas projekt korzystał z pustego, 0-bajtowego pliku-atrapy `pseudos_dummy/Li_pbe.UPF`, który wystarczał wyłącznie do „suchych testów” generowania skryptów `.pwi` (bez uruchamiania Quantum ESPRESSO `pw.x`). Do prawdziwych obliczeń DFT potrzebne są realne pliki `.UPF`, a jednocześnie rozwiązanie powinno działać przenośnie na każdym komputerze (macOS / Linux / Windows / HPC) po zwykłym `git clone`, bez wrzucania ~57 MiB danych binarnych do repozytorium Git.
+* **Zaimplementowane zmiany (przy wsparciu agenta AI):**
+  * Utworzyłam katalog `pseudos/` z opisem w `pseudos/README.md` i usunęłam zbędny katalog-atrapę `pseudos_dummy/`.
+  * Zaktualizowałam `.gitignore` (`pseudos/*`, `!pseudos/README.md`, `*.UPF`, `*.upf`), aby sam katalog był widoczny w repozytorium, ale pobrane pliki `.UPF` pozostawały poza Gitem.
+  * W `src/utils.py` dodałam przenośne (oparte wyłącznie o bibliotekę standardową Pythona) funkcje `list_upf_files()` oraz `ensure_pseudopotentials()`:
+    * rozwiązuje `PSEUDO_DIR` do ścieżki absolutnej niezależnej od systemu operacyjnego (`os.path.abspath(os.path.expanduser(...))`),
+    * sprawdza, czy w folderze istnieją już niepuste pliki `.UPF`/`.upf` — jeśli tak, natychmiast kończy bez ruchu sieciowego,
+    * jeśli folder jest pusty i `AUTO_DOWNLOAD_PSEUDOS: true`, automatycznie pobiera oficjalne archiwum **SSSP PBE Efficiency v1.3.0** z Materials Cloud Archive (`DOI: 10.24435/materialscloud:f3-ym`, ~56.8 MiB), weryfikuje sumę kontrolną **MD5** (`a58f1b3373f330179fd0832c48bb9a52`), bezpiecznie rozpakowuje wszystkie pliki `.UPF` płasko do `PSEUDO_DIR` i usuwa tymczasowe archiwum,
+    * w trybie offline / na klastrze HPC z gotową biblioteką można wskazać ścieżkę w `PSEUDO_DIR` oraz ustawić `AUTO_DOWNLOAD_PSEUDOS: false`.
+  * W `invoke.py` podpięłam `ensure_pseudopotentials()` na starcie programu i zapisuję rozwiązaną ścieżkę absolutną do `config["PSEUDO_DIR"]` oraz `var.OTHER_GLOBAL_VARIABLES["PSEUDO_DIR"]`.
+  * W `config/default.yaml`, `config/ollama.yaml` (oraz lokalnym `config/local.yaml`) przełączyłam `PSEUDO_DIR: './pseudos'` i dodałam flagę `AUTO_DOWNLOAD_PSEUDOS: true`.
+* **Wynik weryfikacji:**
+  * Pierwsze wywołanie `ensure_pseudopotentials('./pseudos')` pobrało paczkę z Materials Cloud, przeszło weryfikację MD5 i wypakowało **103 prawdziwe pliki `.UPF`** dla pierwiastków całego układu okresowego w ~6 s.
+  * Drugie wywołanie wykryło istniejące 103 pliki natychmiast (bez ponownego pobierania).
+  * Test dla pustego folderu z `auto_download=False` poprawnie zgłosił czytelny błąd `FileNotFoundError`.
+  * `git status -u pseudos/` potwierdził, że żaden ze 103 pobranych plików `.UPF` nie trafia do Gita.
+
 ---
 
 ## 3. Załączniki — raporty z eksperymentów

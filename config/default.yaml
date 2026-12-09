@@ -10,8 +10,11 @@ LLM_TEMPERATURE: 0.0
 # Prompt/task selector (see TASKS mapping in invoke.py; 'testMessage' runs a dry run without HPC/QE)
 TASK_NAME: 'testMessage'
 
-# Pseudopotential directory (safe local default; override in config/local.yaml)
-PSEUDO_DIR: './pseudos_dummy'
+# Pseudopotential directory (SSSP PBE Efficiency v1.3.0 is auto-downloaded on first run if empty)
+# On offline HPC nodes with a shared cluster library, override PSEUDO_DIR in config/local.yaml
+# and set AUTO_DOWNLOAD_PSEUDOS: false.
+PSEUDO_DIR: './pseudos'
+AUTO_DOWNLOAD_PSEUDOS: true
 
 # Base directory for experiment runs — each execution creates its own timestamped
 # subfolder inside RUNS_DIR and NEVER deletes previous runs.

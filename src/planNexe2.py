@@ -18,7 +18,13 @@ Key components:
       plan or emitting a grounded final response.
     * ``DFT_Agent`` & ``HPC_Agent`` (:func:`worker_agent_node`): LangGraph ReAct
       agents bound to domain-specific tools from :mod:`src.tools`, strictly
-      scoped to execute only the single assigned step per turn.
+      scoped to execute only the single assigned step per turn, with bounded
+      retry on API tool-call rejections (:data:`MAX_WORKER_TOOL_RETRIES`) and
+      programmatic plan-popping (``plan[1:]``) so completed steps are never
+      accidentally re-executed by smaller models.
+    * Grounding guard (:func:`_validate_supervisor_action`): blocks hallucinated
+      artifact filenames in final responses and enforces ``read_files`` before
+      citing ``.pwi``/``.pwo`` files.
     * Cooperative pause/resume via ``<WORKING_DIRECTORY>/status.txt`` (``run`` vs
       ``stop``) and optional transcript logging to ``<WORKING_DIRECTORY>/his.txt``.
 
@@ -254,8 +260,24 @@ def _validate_supervisor_action(
     seen_files: Optional[Set[str]] = None,
     allow_read_files: bool = True,
 ) -> None:
-    """Semantically validate a parsed flat :class:`Act` or :class:`FinalAct` instance
-    and enforce workspace file grounding on final responses."""
+    """Validate a parsed flat :class:`Act` or :class:`FinalAct` decision.
+
+    Checks required fields for ``"plan"``, ``"read_files"``, and ``"response"``.
+    When ``action_type == "response"`` and ``working_dir`` is provided, scans
+    ``response_text`` for artifact filenames (``.pwi``, ``.pwo``, ``.xyz``,
+    ``.traj``) and rejects both hallucinated non-existent files and uninspected
+    ``.pwi``/``.pwo`` files (requiring ``action_type="read_files"`` first).
+
+    Args:
+        output: Parsed :class:`Act` or :class:`FinalAct` instance.
+        working_dir (str | None): Active run directory checked for real files.
+        seen_files (set[str] | None): Filenames already inspected via ``read_files``.
+        allow_read_files (bool): Whether to enforce prior ``read_files`` inspection
+            (disabled once the turn's inspection budget is exhausted).
+
+    Raises:
+        ValueError: On missing fields, hallucinated filenames, or uninspected files.
+    """
     action_type = getattr(output, "action_type", None)
     if action_type == "plan":
         if not getattr(output, "steps", None):
@@ -368,7 +390,8 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
     (up to :data:`MAX_SUPERVISOR_INSPECT_ROUNDS` rounds) before returning a plan
     or grounded final response. Records token usage for every LLM call and
     retries transient schema errors up to :data:`MAX_SUPERVISOR_SCHEMA_RETRIES`
-    times.
+    times, enforcing workspace file grounding via
+    :func:`_validate_supervisor_action`.
 
     Args:
         state (PlanExecute): Current graph state (``input``, ``plan``, ``past_steps``).
@@ -504,7 +527,9 @@ def worker_agent_node(state, agent, name, past_steps_list):
     Honors the ``status.txt`` pause mechanism, formats a tightly scoped single-step
     prompt (explicitly listing deferred future steps that must NOT be started in
     this turn), streams tool/LLM responses (logging each streamed chunk once),
-    and appends a summary :class:`myStep` to ``past_steps_list``.
+    retries rejected tool-call API errors up to :data:`MAX_WORKER_TOOL_RETRIES`
+    times, appends a summary :class:`myStep` to ``past_steps_list``, and pops
+    the completed head step from ``plan`` (``plan[1:]``).
 
     Args:
         state (PlanExecute): Current graph state containing the remaining ``plan``.
@@ -513,7 +538,7 @@ def worker_agent_node(state, agent, name, past_steps_list):
         past_steps_list (list[myStep]): Mutable history shared across graph iterations.
 
     Returns:
-        dict: State update ``{"past_steps": past_steps_list}``.
+        dict: State update ``{"past_steps": past_steps_list, "plan": plan[1:]}``.
     """
     with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r") as f:
         status = f.read()

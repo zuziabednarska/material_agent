@@ -25,6 +25,13 @@ Active tool groups bound in :func:`src.planNexe2.create_planning_graph`:
        ``add_resource_suggestion``, ``submit_and_monitor_job`` (only place where
        Quantum ESPRESSO / SLURM is actually invoked via ``pysqa``).
 
+Local hardening applied for small open-weight LLMs & real SSSP libraries:
+    * ``init_structure_data`` auto-records the generated structure path on ``CANVAS``.
+    * ``find_pseudopotential`` (via :func:`_extract_element_from_upf`) matches all
+      SSSP/PSlibrary/GBRV/ONCVPSP ``.UPF``/``.upf`` naming conventions (``.``, ``_``, ``-``).
+    * ``write_QE_script_w_ASE`` uses sensible defaults (4 required args), auto-derives
+      ``nat``/``ntyp``/``ecutrho``, enforces ``ibrav=0``, and writes an absolute ``pseudo_dir``.
+
 Known upstream limitations tracked during the ICM audit:
     * ``add_resource_suggestion`` currently overwrites agent-suggested SLURM
       parameters with hardcoded Artemis defaults (``venkvis-cpu``, ``ntasks=48``).

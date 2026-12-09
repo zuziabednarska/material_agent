@@ -5,7 +5,8 @@ src/planNexe2.py, and src/tools.py (the original file was missing
 from the upstream repository).
 """
 
-#: Active working directory path loaded from ``WORKING_DIR`` in config.
+#: Active per-run working directory path (created under ``RUNS_DIR`` / legacy
+#: ``WORKING_DIR`` by :func:`src.utils.create_run_directory` in ``invoke.py``).
 my_WORKING_DIRECTORY = None
 
 #: Full configuration key-value dictionary populated by :func:`src.utils.load_config`.

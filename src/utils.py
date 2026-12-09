@@ -1,11 +1,14 @@
-"""Utility functions for configuration loading, token accounting, workspace inspection, convergence analysis, SLURM templates, and SQLite.
+"""Utility functions for config, pseudopotentials, run folders, token accounting, workspace inspection, DFT analysis, and SQLite.
 
 Provides supporting helpers used across ``invoke.py``, ``src/tools.py``, and
 ``src/planNexe2.py``, including YAML config loading into ``src.var``, safe boolean
-parsing, centralized deduplicated LLM token usage tracking/reporting, sandboxed
-read-only working-directory inspection for ``Supervisor``, DFT convergence
-parameter selection, BEEF-vdW ensemble parsing, ``pysqa`` SLURM template
-generation, and ``resource_suggestions.db`` management.
+parsing, non-destructive timestamped run-directory creation, Git metadata
+capture, automatic cross-platform SSSP PBE Efficiency pseudopotential
+provisioning (:func:`ensure_pseudopotentials`), centralized deduplicated LLM
+token usage tracking/reporting, sandboxed read-only working-directory inspection
+for ``Supervisor``, DFT convergence parameter selection, BEEF-vdW ensemble
+parsing, ``pysqa`` SLURM template generation, and ``resource_suggestions.db``
+management.
 """
 
 import hashlib

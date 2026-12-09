@@ -43,10 +43,17 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
 
     Supports optional per-role model overrides via ``SUPERVISOR_MODEL`` and
     ``WORKER_MODEL`` keys in ``config`` (falling back to ``LLM_MODEL``), and
-    configurable HTTP retry resilience via ``LLM_MAX_RETRIES`` (default ``8``,
-    so transient ``429 RateLimitError`` windows on rate-limited APIs back off
-    cleanly without aborting mid-workflow). API keys can be provided in
-    ``config["LLM_API_KEY"]`` or via standard environment variables (e.g.
+    optional runtime controls:
+        * ``LLM_TEMPERATURE`` (default ``0.0``) — deterministic sampling.
+        * ``LLM_MAX_RETRIES`` (default ``8``) — HTTP retry resilience for
+          transient ``429 RateLimitError`` windows on rate-limited APIs.
+        * ``LLM_TIMEOUT`` — optional per-request timeout in seconds.
+        * ``LLM_REASONING_EFFORT`` — optional reasoning budget passed via
+          ``extra_body={"reasoning_effort": ...}`` (e.g. ``"none"`` for Qwen3
+          or ``"low"`` for ``gpt-oss:20b`` on Ollama at ``temperature=0.0``).
+
+    API keys can be provided in ``config["LLM_API_KEY"]`` or via standard
+    environment variables (e.g.
     ``GROQ_API_KEY``, ``OPENAI_API_KEY``, ``LLM_API_KEY``). Local providers
     (``ollama``, ``vllm``) work without a real API key.
 

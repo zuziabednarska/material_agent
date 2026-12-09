@@ -20,6 +20,7 @@ config/local.yaml
 # DREAMS runtime outputs & local test artifacts
 log/
 runs/
+experiments/
 pseudos/*
 !pseudos/README.md
 *.UPF
@@ -30,6 +31,7 @@ pseudos/*
 *.pickle.txt
 
 # Local personal notes / setup cheat sheets (kept outside Git)
+dziennik_praktyk.md
 github_konfiguracja.txt
 kontekst_projektu_i_praktyk_dreams_icm.md
 objasnienie_projektu.md

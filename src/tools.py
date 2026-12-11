@@ -297,8 +297,17 @@ def write_QE_script_w_ASE(
         return "Invalid listofElements/ppfiles: both lists must be non-empty and have the same length."
 
     disk_io = disk_io or 'none'
+    if ecutwfc <= 0:
+        return f"Invalid ecutwfc={ecutwfc}: must be a positive number (typically 30-100 Ry)."
     if ecutrho <= 0:
         ecutrho = float(ecutwfc) * 4.0
+    elif float(ecutrho) < 4.0 * float(ecutwfc):
+        return (
+            f"Inconsistent cutoffs: ecutrho={ecutrho} Ry is less than 4 * ecutwfc "
+            f"(ecutwfc={ecutwfc} Ry, minimum ecutrho={4.0 * float(ecutwfc)} Ry). "
+            "Did you omit the `ecutwfc` argument (which defaults to 50.0 Ry)? "
+            "Please explicitly pass `ecutwfc` (and either omit `ecutrho` or set `ecutrho >= 4 * ecutwfc`)."
+        )
 
     # assemble the pseudopotentials dict from the list of elements and pseudopotentials
     pseudo_dir = var.OTHER_GLOBAL_VARIABLES.get("PSEUDO_DIR")
@@ -418,7 +427,13 @@ def write_QE_script_w_ASE(
     job_list = list(set(old_job_list + job_list))
     CANVAS.write(destiJobList, job_list, overwrite=True)
 
-    return f"Quantum Espresso input script is written to {filename}"
+    kpts_str = "x".join(str(int(k)) for k in kpoints)
+    return (
+        f"Quantum Espresso input script is written to {filename} "
+        f"(calculation={calculation}, input_dft={input_dft}, ecutwfc={float(ecutwfc)} Ry, "
+        f"ecutrho={float(ecutrho)} Ry, kspacing={kspacing}, kpoints={kpts_str}, "
+        f"nat={nat}, ntyp={ntyp}, ppfiles={list(pseudopotentials.values())})"
+    )
 
 
 def _extract_element_from_upf(filename: str) -> str:

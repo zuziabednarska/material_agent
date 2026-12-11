@@ -16,9 +16,11 @@ skills/
 .env
 .env.*
 config/local.yaml
+config/*.local.yaml
 
 # DREAMS runtime outputs & local test artifacts
 log/
+slurm_logs/
 runs/
 experiments/
 pseudos/*

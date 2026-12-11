@@ -39,3 +39,20 @@ RUNS_DIR: './runs'
 RUN_NAME: ''
 
 SAVE_DIALOGUE: true
+
+# Cluster-agnostic HPC / SLURM settings (defaults target ICM UW Topola).
+# Set private HPC_ACCOUNT in gitignored config/ollama.local.yaml or via env var.
+HPC_CLUSTER_NAME: 'ICM UW Topola'
+HPC_PARTITION: 'topola'
+HPC_ACCOUNT: ''
+HPC_NODES_COUNT: 192
+HPC_MAX_CORES_PER_NODE: 28
+HPC_MAX_NODES: 1
+HPC_NODE_MEMORY_GB: 62
+HPC_MEM_PER_CPU_MB: 2000
+HPC_MAX_WALLTIME_HOURS: 168
+HPC_DEFAULT_RUNTIME_MINUTES: 60
+HPC_QE_LOAD_CMD: 'module load apps/quantum-espresso/7.5'
+HPC_MPI_CMD: 'srun'
+HPC_EXTRA_SBATCH: []
+HPC_POLL_INTERVAL_SECONDS: 10

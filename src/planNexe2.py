@@ -43,7 +43,12 @@ from typing import List, Literal, Optional, Set, TypedDict
 from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import END, START, StateGraph
 from langgraph.prebuilt import create_react_agent
-from openai import BadRequestError
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    BadRequestError,
+    InternalServerError,
+)
 from pydantic import BaseModel, Field
 
 from src import var
@@ -86,6 +91,7 @@ MAX_SUPERVISOR_INSPECT_ROUNDS = 3
 MAX_SUPERVISOR_SCHEMA_RETRIES = 2
 MAX_WORKER_TOOL_RETRIES = 2
 MAX_SUPERVISOR_INSPECTED_CHARS = 12000
+MAX_PAST_STEP_CHARS = 800
 _ARTIFACT_FILENAME_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_./-]*\.(?:pwi|pwo|xyz|traj))(?![A-Za-z0-9_.-])",
     re.IGNORECASE,
@@ -250,11 +256,22 @@ def _extract_supervisor_output(result, name: str):
     return result
 
 
-def _format_steps_for_prompt(steps: List[myStep], empty_label: str) -> str:
+def _format_steps_for_prompt(
+    steps: List[myStep],
+    empty_label: str,
+    max_step_chars: Optional[int] = None,
+) -> str:
     """Render a list of :class:`myStep` objects as clean numbered lines for LLM prompts."""
     if not steps:
         return empty_label
-    return "\n".join(f"{i + 1}. [{step.agent}] {step.step}" for i, step in enumerate(steps))
+    rendered = []
+    for i, step in enumerate(steps):
+        text = str(step.step)
+        if max_step_chars is not None and len(text) > max_step_chars:
+            omitted = len(text) - max_step_chars
+            text = text[:max_step_chars] + f"... [truncated {omitted} chars]"
+        rendered.append(f"{i + 1}. [{step.agent}] {text}")
+    return "\n".join(rendered)
 
 
 def _validate_supervisor_action(
@@ -356,11 +373,17 @@ def _invoke_supervisor_with_retry(
                 allow_read_files=allow_read_files,
             )
             return output
-        except (BadRequestError, ValueError) as exc:
+        except (
+            BadRequestError,
+            InternalServerError,
+            APITimeoutError,
+            APIConnectionError,
+            ValueError,
+        ) as exc:
             last_error = exc
             retry_msg = (
                 f"[Supervisor schema attempt {attempt + 1}/{max_attempts}] "
-                f"Validation failed: {exc}"
+                f"Validation/API failed ({type(exc).__name__}): {exc}"
             )
             print(retry_msg)
             if var.my_SAVE_DIALOGUE and var.my_WORKING_DIRECTORY:
@@ -372,9 +395,10 @@ def _invoke_supervisor_with_retry(
                 **current_input,
                 "inspected_files": (
                     current_input["inspected_files"]
-                    + "\n\n[Format Correction: Your previous JSON output failed schema validation "
-                    f"({exc}). Return a flat JSON object including all required keys (using [] or '' "
-                    "for unused fields) with action_type='plan' (non-empty steps), "
+                    + "\n\n[Format Correction: Your previous JSON output failed "
+                    f"({type(exc).__name__}: {str(exc)[:200]}). Return a concise, non-repetitive flat JSON object "
+                    "including all required keys (using [] or '' for unused fields) with "
+                    "action_type='plan' (non-empty steps), "
                     "action_type='read_files' (non-empty filenames or canvas_keys), or "
                     "action_type='response' (non-empty response_text).]"
                 ),
@@ -440,6 +464,7 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
     formatted_past_steps = _format_steps_for_prompt(
         state.get("past_steps", []),
         empty_label="(none yet)",
+        max_step_chars=MAX_PAST_STEP_CHARS,
     )
 
     for round_idx in range(MAX_SUPERVISOR_INSPECT_ROUNDS + 1):

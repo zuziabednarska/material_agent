@@ -1555,6 +1555,41 @@ def _read_qe_pwo_diagnostic(out_path: str, max_chars: int = 260) -> str:
     return summary
 
 
+def _format_failed_job_diagnostics(
+    failed_entries: list[tuple[str, str, str, str]],
+) -> str:
+    """Group failed jobs with identical ``(exc_msg, pwo_diag)`` diagnostics concisely.
+
+    When a Quantum ESPRESSO ``.pwo`` diagnostic is available, noisy SLURM
+    ``srun`` abort stderr is omitted to avoid flooding agent prompts with
+    repetitive tokens.
+    """
+    if not failed_entries:
+        return "no converged energy found"
+
+    grouped: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for job, exc_msg, pwo_diag, err_tail in failed_entries:
+        key = (exc_msg, pwo_diag)
+        grouped.setdefault(key, []).append((job, err_tail))
+
+    parts = []
+    for (exc_msg, pwo_diag), items in grouped.items():
+        jobs = [j for j, _ in items]
+        if len(jobs) == 1:
+            header = f"{jobs[0]} ({exc_msg})"
+        else:
+            header = f"{len(jobs)} jobs [{', '.join(jobs)}] ({exc_msg})"
+        if pwo_diag:
+            parts.append(f"{header} [pwo: {pwo_diag}]")
+        else:
+            first_err = next((e for _, e in items if e), "")
+            if first_err:
+                parts.append(f"{header} [stderr: {first_err}]")
+            else:
+                parts.append(header)
+    return "; ".join(parts)
+
+
 @tool
 def submit_and_monitor_job(
     jobType: Annotated[str, "The type of job to be submitted, e.g. DFT, LAMMPS"]
@@ -1694,7 +1729,7 @@ def submit_and_monitor_job(
         os.remove(db_file)
     initialize_database(db_file)
 
-    failed_details = []
+    failed_entries: list[tuple[str, str, str, str]] = []
     notConvergedJobs = []
     numberOfSucc = 0
     for job in job_list:
@@ -1710,19 +1745,16 @@ def submit_and_monitor_job(
             exc_msg = str(exc).strip() or type(exc).__name__
             pwo_diag = _read_qe_pwo_diagnostic(out_path)
             err_tail = _read_stderr_tail(WORKING_DIRECTORY, job)
-            detail = f"{job} ({exc_msg})"
-            if pwo_diag:
-                detail += f" [pwo: {pwo_diag}]"
-            if err_tail:
-                detail += f" [stderr: {err_tail}]"
-            failed_details.append(detail)
+            failed_entries.append((job, exc_msg, pwo_diag, err_tail))
 
+    diag = _format_failed_job_diagnostics(failed_entries) if failed_entries else ""
     if slurm_error_jobs:
         err_summary = ", ".join(f"{fname} (job {jid})" for jid, fname in slurm_error_jobs.items())
-        failed_details.append(f"SLURM reported error state for: {err_summary}")
+        slurm_note = f"SLURM reported error state for: {err_summary}"
+        diag = f"{diag}; {slurm_note}" if diag else slurm_note
 
     if numberOfSucc == 0:
-        diag = "; ".join(failed_details) if failed_details else "no converged energy found"
+        diag = diag or "no converged energy found"
         return (
             f"All jobs failed ({diag}). Please figure out why they failed, then regenerate the job. "
             "Tell the supervisor in your response that new runs, with problems resolved, need to be regenerated and calculated."
@@ -1732,7 +1764,7 @@ def submit_and_monitor_job(
     if notConvergedJobs:
         notConvergedListString = (
             f"However, the following jobs did not converge: {', '.join(notConvergedJobs)} "
-            f"({'; '.join(failed_details)}). "
+            f"({diag}). "
         )
 
     return f"All jobs in job_list have finished ({numberOfSucc}/{len(job_list)} converged). {notConvergedListString}Please check the output files in {WORKING_DIRECTORY}"

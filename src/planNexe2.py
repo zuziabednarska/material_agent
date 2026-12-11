@@ -48,6 +48,7 @@ from openai import (
     APITimeoutError,
     BadRequestError,
     InternalServerError,
+    LengthFinishReasonError,
 )
 from pydantic import BaseModel, Field
 
@@ -378,6 +379,7 @@ def _invoke_supervisor_with_retry(
             InternalServerError,
             APITimeoutError,
             APIConnectionError,
+            LengthFinishReasonError,
             ValueError,
         ) as exc:
             last_error = exc
@@ -391,17 +393,25 @@ def _invoke_supervisor_with_retry(
                     f.write(retry_msg + "\n")
             if attempt >= MAX_SUPERVISOR_SCHEMA_RETRIES:
                 raise
-            current_input = {
-                **current_input,
-                "inspected_files": (
-                    current_input["inspected_files"]
-                    + "\n\n[Format Correction: Your previous JSON output failed "
+            if isinstance(exc, LengthFinishReasonError):
+                correction = (
+                    "\n\n[Format Correction: Your previous response hit the token length limit "
+                    "before finishing valid JSON. Reply immediately with a VERY SHORT, non-repetitive "
+                    "flat JSON object (keep `reason` under 15 words and each step concise). "
+                    "Include all required keys (using [] or '' for unused fields).]"
+                )
+            else:
+                correction = (
+                    "\n\n[Format Correction: Your previous JSON output failed "
                     f"({type(exc).__name__}: {str(exc)[:200]}). Return a concise, non-repetitive flat JSON object "
                     "including all required keys (using [] or '' for unused fields) with "
                     "action_type='plan' (non-empty steps), "
                     "action_type='read_files' (non-empty filenames or canvas_keys), or "
                     "action_type='response' (non-empty response_text).]"
-                ),
+                )
+            current_input = {
+                **current_input,
+                "inspected_files": current_input["inspected_files"] + correction,
             }
 
     raise ValueError(f"Supervisor failed after retries: {last_error}")
@@ -766,7 +776,7 @@ def create_planning_graph(config: dict) -> StateGraph:
         Do not stop until the end result is within the user-specified margin of error, or you have tried everything you can think of. Only if the user did not specify a margin of error can you judge by yourself.
 <Requirements>:
     1.  Do not generate convergence test for all systems and all configurations.
-    2.  Please only generate one batch of convergence test for the most complicated system using the most complicated configuration.
+    2.  Please only generate one batch of convergence test for the most complicated system, covering ALL user-requested `kspacing` and `ecutwfc` values together in that single batch (do NOT split the convergence test into a single point first).
     3.  STRICT ANTI-HALLUCINATION RULE: NEVER fabricate, guess, or reconstruct from memory the contents of any generated file (`.pwi`, `.pwo`, `.xyz`, `.csv`, etc.) or any numerical parameter (`ibrav`, `celldm`, lattice vectors, k-points, pseudopotentials, energies).
     4.  Before issuing `action_type="response"` that presents, summarizes, or quotes any generated script, structure, or calculation output, ALWAYS call `action_type="read_files"` first to read the actual file(s) from disk (unless their exact content is already shown under `<Inspected Files>` below).
     5.  In `response_text`, report only verified facts from `<CANVAS State>`, `<Past Steps>`, and `<Inspected Files>`, including the exact path(s) of the generated file(s) in the working directory.

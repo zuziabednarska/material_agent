@@ -1148,6 +1148,24 @@ def add_resource_suggestion(
     )
 
 
+_ACTIVE_PYSQA_STATES = {"pending", "running", "queued", "refresh"}
+
+
+def _read_stderr_tail(working_directory: str, input_file: str, max_chars: int = 400) -> str:
+    """Return a short tail snippet of `<input_file>.err` if present and non-empty."""
+    err_path = os.path.join(working_directory, f"{input_file}.err")
+    if not os.path.isfile(err_path):
+        return ""
+    try:
+        with open(err_path, "r", errors="replace") as f:
+            text = f.read().strip()
+        if not text:
+            return ""
+        return text[-max_chars:] if len(text) > max_chars else text
+    except OSError:
+        return ""
+
+
 @tool
 def submit_and_monitor_job(
     jobType: Annotated[str, "The type of job to be submitted, e.g. DFT, LAMMPS"]
@@ -1155,138 +1173,173 @@ def submit_and_monitor_job(
     '''
     Submit jobs in the job list to supercomputer, return the location of the output file once the job is done. Do not call this tool until you added the resource suggestion.
     '''
-    WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
-    resource_suggestions = os.path.join(WORKING_DIRECTORY, 'resource_suggestions.db')
-    if not os.path.exists(resource_suggestions):
+    WORKING_DIRECTORY = os.path.abspath(var.my_WORKING_DIRECTORY)
+    hpc_cfg = get_hpc_config()
+    poll_interval = max(1, int(hpc_cfg["poll_interval_seconds"]))
+
+    db_file = os.path.join(WORKING_DIRECTORY, "resource_suggestions.db")
+    if not os.path.exists(db_file):
         return "Resource suggestion file not found, please use the add_resource_suggestion tool to add the resource suggestion"
 
     job_list = []
-
-    db_file = os.path.join(WORKING_DIRECTORY, 'resource_suggestions.db')
     conn = sqlite3.connect(db_file)
     cursor = conn.cursor()
-
-    cursor.execute('SELECT * FROM resources')
+    cursor.execute("SELECT * FROM resources")
     rows = cursor.fetchall()
+    conn.close()
 
     resource_dict = {}
     for row in rows:
         filename, partition, nnodes, ntasks, runtime, submissionScript, outputFilename = row
         job_list.append(filename)
         resource_dict[filename] = {
-            'partition': partition,
-            'nnodes': nnodes,
-            'ntasks': ntasks,
-            'runtime': runtime,
-            'submissionScript': submissionScript,
-            'outputFilename': outputFilename
+            "partition": partition,
+            "nnodes": nnodes,
+            "ntasks": ntasks,
+            "runtime": runtime,
+            "submissionScript": submissionScript,
+            "outputFilename": outputFilename,
         }
 
-    conn.close()
     print(f"loaded resource suggestions: {json.dumps(resource_dict, indent=4)}")
-
-    CANVAS.canvas['ready_to_run_job_list'] = job_list.copy()
-    wasJobList = deepcopy(job_list)
-
-    for job in job_list:
-        if job not in resource_dict.keys():
-            return f"Resource suggestion for {job} is not found, please use the add_resource_suggestion tool to add the resource suggestion"
 
     if len(job_list) == 0:
         return "Resource suggestion not found, please use the add_resource_suggestion tool to add the resource suggestion."
+
+    CANVAS.write("ready_to_run_job_list", job_list.copy(), overwrite=True)
+    wasJobList = deepcopy(job_list)
+
+    for job in job_list:
+        if job not in resource_dict:
+            return f"Resource suggestion for {job} is not found, please use the add_resource_suggestion tool to add the resource suggestion"
 
     print(f"loaded {len(job_list)} jobs from resource_suggestions.db")
 
     print("checking pysqa prerequisites...")
     if not os.path.exists(os.path.join(WORKING_DIRECTORY, "slurm.sh")) or not os.path.exists(os.path.join(WORKING_DIRECTORY, "queue.yaml")):
         print("Creating pysqa prerequisites...")
-        create_pysqa_prerequisites(WORKING_DIRECTORY)
+        create_pysqa_prerequisites(WORKING_DIRECTORY, hpc_config=hpc_cfg)
 
     qa = QueueAdapter(directory=WORKING_DIRECTORY)
 
     queueIDList = []
-    while True:
-        for inputFile in job_list:
-            if not os.path.exists(os.path.join(WORKING_DIRECTORY, inputFile)):
-                return f"Input file {inputFile} does not exist, please use the find job list tool to submit the file in the job list"
-            print("Generating batch script...")
+    job_id_to_file: Dict[int, str] = {}
+    slurm_error_jobs: Dict[int, str] = {}
 
-            outputFile = resource_dict[inputFile]['outputFilename']
-            if os.path.exists(os.path.join(WORKING_DIRECTORY, outputFile)):
-                print(f"Output file {inputFile}.pwo already exists, the calculation is done")
-                continue
+    for inputFile in job_list:
+        if not os.path.exists(os.path.join(WORKING_DIRECTORY, inputFile)):
+            return f"Input file {inputFile} does not exist, please inspect CANVAS and submit an existing file."
+        print(f"Generating batch script for {inputFile}...")
 
+        outputFile = resource_dict[inputFile]["outputFilename"]
+        if outputFile and os.path.exists(os.path.join(WORKING_DIRECTORY, outputFile)):
+            print(f"Output file {outputFile} already exists, skipping resubmission.")
+            continue
+
+        safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(inputFile)[0])[:24] or "job"
+        try:
             job_id = qa.submit_job(
                 working_directory=WORKING_DIRECTORY,
-                cores=resource_dict[inputFile]['ntasks'],
-                memory_max=2000,
+                cores=resource_dict[inputFile]["ntasks"],
+                memory_max=hpc_cfg["mem_per_cpu_mb"],
                 queue="slurm",
-                job_name="agent_job",
-                cores_max=resource_dict[inputFile]['ntasks'],
-                nodes_max=resource_dict[inputFile]['nnodes'],
-                partition=resource_dict[inputFile]['partition'],
-                run_time_max=resource_dict[inputFile]['runtime'],
-                command=resource_dict[inputFile]['submissionScript'],
-                errNoutName=inputFile
+                job_name=f"dreams_{safe_stem}",
+                cores_max=resource_dict[inputFile]["ntasks"],
+                nodes_max=resource_dict[inputFile]["nnodes"],
+                partition=resource_dict[inputFile]["partition"],
+                account=hpc_cfg["account"],
+                run_time_max=resource_dict[inputFile]["runtime"],
+                command=resource_dict[inputFile]["submissionScript"],
+                errNoutName=inputFile,
             )
+        except Exception as exc:
+            return f"Job submission failed for {inputFile}: {exc}"
 
-            if job_id is None:
-                return "Job submission failed"
+        if job_id is None:
+            return f"Job submission failed for {inputFile}: scheduler returned no job ID."
 
-            queueIDList.append(job_id)
-            time.sleep(1)
+        queueIDList.append(job_id)
+        job_id_to_file[job_id] = inputFile
 
-            os.rename(os.path.join(WORKING_DIRECTORY, "run_queue.sh"), os.path.join(WORKING_DIRECTORY, f"slurm_{inputFile}.sh"))
-            time.sleep(1)
+        run_queue_path = os.path.join(WORKING_DIRECTORY, "run_queue.sh")
+        if os.path.exists(run_queue_path):
+            os.replace(run_queue_path, os.path.join(WORKING_DIRECTORY, f"slurm_{inputFile}.sh"))
+        time.sleep(0.5)
 
+    if queueIDList:
         prevCount = len(queueIDList)
         while True:
-            count = 0
-            print("waiting for", end=" ")
+            active_jobs = []
             for queueID in queueIDList:
-                if qa.get_status_of_job(process_id=queueID):
-                    count += 1
-                    print(queueID, end=" ")
-            print("to finish", end="\r")
+                status = qa.get_status_of_job(process_id=queueID)
+                norm_status = str(status).strip().lower() if status is not None else ""
+                if norm_status in _ACTIVE_PYSQA_STATES:
+                    active_jobs.append((queueID, norm_status))
+                elif norm_status == "error":
+                    slurm_error_jobs[queueID] = job_id_to_file[queueID]
 
+            count = len(active_jobs)
+            if count > 0:
+                status_str = ", ".join(f"{jid}({st})" for jid, st in active_jobs)
+                print(f"waiting for {status_str} to finish", flush=True)
             if count < prevCount:
-                print()
                 prevCount = count
             if count == 0:
                 break
-            time.sleep(1)
-        print("All job in job_list has finished")
-        print("waiting for files...")
-        time.sleep(10)
-        break
+            time.sleep(poll_interval)
 
-    # reset resource_suggestions.db and job lists
-    finishedJobs = CANVAS.canvas.get('finished_job_list', [])
-    finishedJobs += wasJobList
-    CANVAS.canvas['finished_job_list'] = finishedJobs
-    CANVAS.write('ready_to_run_job_list', [], overwrite=True)
-    db_file = os.path.join(WORKING_DIRECTORY, 'resource_suggestions.db')
-    os.remove(db_file)
-    time.sleep(1)
+        print("All jobs in job_list have finished in SLURM.")
+        print("waiting for filesystem sync...")
+        time.sleep(min(5, poll_interval))
+
+    # Reset resource_suggestions.db and update CANVAS job lists
+    # Note: finished_job_list is read-only in CANVAS.write() (to prevent LLM tampering),
+    # so we update CANVAS.canvas directly and persist via the subsequent CANVAS.write().
+    finishedJobs = list(CANVAS.canvas.get("finished_job_list", []))
+    for j in wasJobList:
+        if j not in finishedJobs:
+            finishedJobs.append(j)
+    CANVAS.canvas["finished_job_list"] = finishedJobs
+    CANVAS.write("ready_to_run_job_list", [], overwrite=True)
+    if os.path.exists(db_file):
+        os.remove(db_file)
     initialize_database(db_file)
-    time.sleep(1)
 
-    notConvergedListString = ""
-
+    failed_details = []
+    notConvergedJobs = []
     numberOfSucc = 0
     for job in job_list:
+        out_name = resource_dict[job]["outputFilename"] or f"{job}.pwo"
+        out_path = os.path.join(WORKING_DIRECTORY, out_name)
         try:
-            tmp = read(os.path.join(WORKING_DIRECTORY, job + '.pwo'))
-            _ = tmp.get_potential_energy()
-            print(f"Job {job} has finished")
+            tmp = read(out_path)
+            energy = tmp.get_potential_energy()
+            print(f"Job {job} finished successfully (energy={energy:.6f} eV)")
             numberOfSucc += 1
-        except Exception:
-            notConvergedListString += job + ", "
+        except Exception as exc:
+            notConvergedJobs.append(job)
+            err_tail = _read_stderr_tail(WORKING_DIRECTORY, job)
+            detail = f"{job} ({exc})"
+            if err_tail:
+                detail += f" [stderr: {err_tail}]"
+            failed_details.append(detail)
 
-    if notConvergedListString != "":
-        notConvergedListString = "However, the following jobs did not converge: " + notConvergedListString
+    if slurm_error_jobs:
+        err_summary = ", ".join(f"{fname} (job {jid})" for jid, fname in slurm_error_jobs.items())
+        failed_details.append(f"SLURM reported error state for: {err_summary}")
 
     if numberOfSucc == 0:
-        return "All jobs failed. Please figure out why they failed, then regenerate the job. Tell the supervisor in your response that new runs, with problems resolved, need to be regenerated and calculated."
+        diag = "; ".join(failed_details) if failed_details else "no converged energy found"
+        return (
+            f"All jobs failed ({diag}). Please figure out why they failed, then regenerate the job. "
+            "Tell the supervisor in your response that new runs, with problems resolved, need to be regenerated and calculated."
+        )
 
-    return f"All job in job_list has finished. {notConvergedListString}please check the output file in the {WORKING_DIRECTORY}"
+    notConvergedListString = ""
+    if notConvergedJobs:
+        notConvergedListString = (
+            f"However, the following jobs did not converge: {', '.join(notConvergedJobs)} "
+            f"({'; '.join(failed_details)}). "
+        )
+
+    return f"All jobs in job_list have finished ({numberOfSucc}/{len(job_list)} converged). {notConvergedListString}Please check the output files in {WORKING_DIRECTORY}"

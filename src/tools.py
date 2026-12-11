@@ -22,8 +22,9 @@ Active tool groups bound in :func:`src.planNexe2.create_planning_graph`:
        ``calculate_formation_E``, ``calculate_lc``, ``get_kspacing_ecutwfc``,
        ``analyze_BEEF_result``, ``read_energy_from_output``.
     4. **HPC / SLURM execution tools** (bound to ``HPC_Agent``):
-       ``add_resource_suggestion``, ``submit_and_monitor_job`` (only place where
-       Quantum ESPRESSO / SLURM is actually invoked via ``pysqa``).
+       ``read_job_input_file``, ``add_resource_suggestion``,
+       ``submit_and_monitor_job`` (only place where Quantum ESPRESSO / SLURM
+       is actually invoked via ``pysqa``).
 
 Local hardening applied for small open-weight LLMs & real SSSP libraries:
     * ``init_structure_data`` auto-records the generated structure path on ``CANVAS``.
@@ -70,6 +71,7 @@ from src.utils import (
     get_hpc_config,
     initialize_database,
     read_BEEF_output,
+    read_working_file,
     record_token_usage,
     select_k_ecut,
 )
@@ -1013,6 +1015,31 @@ def read_energy_from_output(jobFileIdx: Annotated[List[int], "indexs of files in
 ##################################################################################################
 ##                                          HPC tools                                           ##
 ##################################################################################################
+
+
+@tool
+def read_job_input_file(
+    filename: Annotated[str, "Filename of a DFT input script inside the working directory (e.g., 'Li_bcc.pwi')"]
+) -> str:
+    """Read a DFT input file from the working directory (read-only) and summarize atom count for resource estimation."""
+    WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
+    content = read_working_file(filename, working_dir=WORKING_DIRECTORY, max_chars=4000)
+    if content.startswith("Error:"):
+        return content
+
+    summary_prefix = ""
+    clean_name = os.path.basename((filename or "").strip())
+    full_path = os.path.join(WORKING_DIRECTORY, clean_name)
+    if clean_name.endswith(".pwi") and os.path.isfile(full_path):
+        try:
+            atoms = read(full_path, format="espresso-in")
+            nat = len(atoms)
+            ntyp = len(set(atoms.get_chemical_symbols()))
+            summary_prefix = f"[Parsed QE summary: formula={atoms.get_chemical_formula()}, nat={nat}, ntyp={ntyp}]\n"
+        except Exception:
+            summary_prefix = ""
+
+    return f"{summary_prefix}{content}"
 
 
 @tool

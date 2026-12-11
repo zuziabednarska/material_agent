@@ -49,7 +49,7 @@ from pydantic import BaseModel, Field
 from src import var
 from src.llm import get_llm
 from src.myCANVAS import CANVAS
-from src.prompt import dft_agent_prompt, hpc_agent_prompt
+from src.prompt import build_hpc_agent_prompt, dft_agent_prompt
 from src.tools import (
     add_myAdsorbate,
     add_resource_suggestion,
@@ -66,6 +66,7 @@ from src.tools import (
     init_structure_data,
     inspect_my_canvas,
     read_energy_from_output,
+    read_job_input_file,
     read_my_canvas,
     submit_and_monitor_job,
     write_QE_script_w_ASE,
@@ -178,7 +179,7 @@ teamCapability = """
     - Calculate lattice constant
     - Calculate formation energy
 <HPC Agent>:
-    - find job list from the job list file
+    - inspect job list on CANVAS and read DFT input files
     - Add resource suggestion based on the DFT input file
     - Submit job to HPC and report back once all jobs are done
 """
@@ -650,7 +651,7 @@ def create_planning_graph(config: dict) -> StateGraph:
     LLMs, configures ``Supervisor`` with flat structured output (:class:`Act` /
     :class:`FinalAct`, ``method="json_schema"``, ``include_raw=True``) plus
     live ``CANVAS``/file grounding and bounded ``read_files`` inspection, binds
-    ``DFT_Agent`` (17 tools) and ``HPC_Agent`` (5 tools), wires edges so workers
+    ``DFT_Agent`` (17 tools) and ``HPC_Agent`` (6 tools), wires edges so workers
     always report back to ``Supervisor``, and compiles the graph.
 
     Args:
@@ -775,13 +776,14 @@ Past Steps:
         inspect_my_canvas,
         write_my_canvas,
         read_my_canvas,
-        submit_and_monitor_job,
+        read_job_input_file,
         add_resource_suggestion,
+        submit_and_monitor_job,
     ]
     hpc_agent = create_react_agent(
         workerllm,
         tools=hpc_tools,
-        state_modifier=hpc_agent_prompt,
+        state_modifier=build_hpc_agent_prompt(config),
     )
     hpc_node = functools.partial(worker_agent_node, agent=hpc_agent, name="HPC_Agent", past_steps_list=PAST_STEPS)
 

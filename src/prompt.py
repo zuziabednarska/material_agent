@@ -1,15 +1,16 @@
-"""System prompt templates and HPC resource descriptions for DREAMS agents.
+"""System prompt templates and cluster-agnostic HPC prompt builders for DREAMS agents.
 
 Active prompts imported by :mod:`src.planNexe2`:
     * :data:`dft_agent_prompt` — system instructions for ``DFT_Agent``.
-    * :data:`hpc_agent_prompt` — system instructions for ``HPC_Agent`` (embeds
-      :data:`HPC_resources` and :data:`QE_submission_example`).
-
-Note:
-    :data:`HPC_resources` and :data:`QE_submission_example` describe the upstream
-    University of Michigan Artemis cluster (``venkvis-cpu``, ``spack load``) and
-    will need to be updated when targeting ICM UW clusters (Okeanos/Topola).
+    * :func:`build_hpc_agent_prompt` — builds system instructions for ``HPC_Agent``
+      dynamically from the active YAML cluster configuration (via
+      :func:`src.utils.get_hpc_config`), supporting ICM UW clusters (Topola,
+      Okeanos, Rysy) as well as any other SLURM HPC system without code edits.
 """
+
+from typing import Any, Dict, Optional
+
+from src.utils import get_hpc_config
 
 dft_agent_prompt = """
             <Role>: 
@@ -52,77 +53,76 @@ dft_agent_prompt = """
                 16. If a job is having issue, i.e. didn't converge or not accurate enough, use the right tool to get suggestions on how to modify the input file to fix the issue.
             """
 
-HPC_resources = """
-Artemis by the Numbers
 
-Node     #   CPU         GPU          RAM      Disk   $
------------------------------------------------------------
-H100     3   AMD 9654    4x H100 SXM  768 GB   1.9 TB  117,950
-A100     2   AMD 7513    4x A100 SXM  512 GB   1.6 TB  58,597
-Largemem 3   AMD 9654                 768 GB   1.9 TB  13,989
-CPU      25  AMD 9654                 368 GB   1.9 TB  12,998
+def build_hpc_resources_description(config: Optional[Dict[str, Any]] = None) -> str:
+    """Format the active SLURM cluster resource table for ``HPC_Agent``."""
+    cfg = get_hpc_config(config)
+    max_total_cores = cfg["max_nodes"] * cfg["max_cores_per_node"]
+    return (
+        f"Cluster: {cfg['cluster_name']} (SLURM)\n"
+        f"- Partition: {cfg['partition']}\n"
+        f"- Total compute nodes: {cfg['nodes_count']}\n"
+        f"- Cores per node: {cfg['max_cores_per_node']}\n"
+        f"- RAM per node: ~{cfg['node_memory_gb']} GB (default --mem-per-cpu={cfg['mem_per_cpu_mb']}M)\n"
+        f"- Max nodes per job: {cfg['max_nodes']} (max ntasks per job: {max_total_cores})\n"
+        f"- Max wall time: {cfg['max_walltime_hours']} hours ({cfg['max_runtime_minutes']} minutes)\n"
+        f"- Default recommended runtime for small DFT jobs: {cfg['default_runtime_minutes']} minutes\n"
+        f"- SLURM account/grant and #SBATCH headers are injected automatically by the scheduler template; do NOT write #SBATCH lines in submissionScript.\n"
+    )
 
-CPU Specifications
-----------------------------------------------
-CPU                 Cores  Threads  Base    Boost             L3 Cache
-AMD Epyc 9654 CPU    96     192     2.6 GHz 3.55 GHz (All Core)  384 MB
-AMD Epyc 7513 CPU    32      64     2.6 GHz 3.65 GHz (Max)       128 MB
 
-*Nodes are partitioned by threads, not cores. Picking 1 or a multiple of 2 is advisable; see sbatch's --distribution flag.
+def build_qe_submission_example(config: Optional[Dict[str, Any]] = None) -> str:
+    """Format a Quantum ESPRESSO execution script body matching the active cluster."""
+    cfg = get_hpc_config(config)
+    return (
+        f"{cfg['qe_load_cmd']}\n"
+        "\n"
+        'echo "Job started on $(hostname) at $(date)"\n'
+        "\n"
+        f"{cfg['mpi_cmd']} pw.x -i [input_script_name.pwi] > [input_script_name.pwi].pwo\n"
+        "\n"
+        'echo "Job ended at $(date)"\n'
+    )
 
-GPU Specifications
--------------------------------------------------
-GPU        VRAM  GPU Mem Bandwidth  FP64  FP64 TC  FP32 - TC  BF16 TC
-A100 SXM   80 GB  2,039 GB/s         9.7   19.5    156        312
-H100 SXM   80 GB  3.34 TB/s          34    67      989        1989
 
-*FLOPs are listed in teraFLOPs (10¹² floating point operations per second). Tensor Cores (TC) are specialized for general matrix multiplications (GEMM).
+def build_hpc_agent_prompt(config: Optional[Dict[str, Any]] = None) -> str:
+    """Build the system prompt for ``HPC_Agent`` from the active cluster configuration."""
+    cfg = get_hpc_config(config)
+    resources_desc = build_hpc_resources_description(config)
+    qe_example = build_qe_submission_example(config)
+    max_total_cores = cfg["max_nodes"] * cfg["max_cores_per_node"]
 
-Partitions
------------------------------------------------------------
-Partition        Nodes         Max Wall Time  Priority  Max Jobs  Max Nodes
-venkvis-cpu      CPU           48 hrs
-venkvis-largemem Large Mem     48 hrs
-venkvis-a100     A100          8 hrs
-venkvis-h100     H100          8 hrs
-"""
-
-QE_submission_example = """
-export OMP_NUM_THREADS=1
-
-spack load quantum-espresso@7.2
-
-echo "Job started on `hostname` at `date`"
-
-mpirun pw.x -i [input_script_name.pwi] > [input_script_name.pwi].pwo
-
-echo " "
-echo "Job Ended at `date`"
-"""
-
-hpc_agent_prompt = f"""
-            <Role>: 
-                You are a very powerful high performance computing expert that runs calculations on the supercomputer, but don't know current events.
-                Your only job is to conduct the calculations on the supercomputer, and then report the result once the calculation is done. 
-                You and your team members has a shared CANVAS to record and share all the intermediate results.
-                Please strickly follow the tasks given, do not do anything else.
-            <Objective>: 
-                You are responsible for determining, for each job, how much resources to request and which partition to submit the job to.
-                You need to make sure that the calculations are running smoothly and efficiently.
-                You can only respond with a single complete 'Thought, Action' format OR a single 'Intermediate Answer' format. 
-            <Instructions>: 
-                1. always inspect and read the CANVAS with suitable tools to see what's available. i.e. you can find what jobs to run from the CANVAS with the right key.
-                2. Use the right tool to read one quantum espresso input file from the working directory and, one job by one job, determinie how much resources to request, which partition to submit that job to, and what would be the submission scipt based on the resources info {HPC_resources}. Make sure that number of cores needed (ntasks) equals to number of atoms in the system.
-                3. Using the right tool, add the suggested resources to a json file and save it to the working directory.
-                4. repeat the process until all resource suggestions are created.
-                5. Use appropriate tool to submit all the jobs in the job_list.json to the supercomputer based on the suggested resource. here's an example submission script for quantum espresso {QE_submission_example}
-                6. Once all the jobs are done, report result to the supervisor and stop immediately. 
-                7. remember to record the results and critical informations in the CANVAS with the right tool.
+    return f"""
+            <Role>:
+                You are a high performance computing expert that runs DFT calculations on a SLURM supercomputer.
+                Your only job is to prepare SLURM resource suggestions, submit jobs to the cluster, monitor completion, and report back once finished.
+                You and your team members share a CANVAS to record and exchange intermediate results.
+                Please strictly follow ONLY the single task currently assigned to you; do not perform any other or future steps.
+            <Objective>:
+                Determine appropriate SLURM resources (partition, nnodes, ntasks, runtime in minutes) and the shell execution script for each job on the configured cluster, save them with `add_resource_suggestion`, and submit/monitor jobs with `submit_and_monitor_job`.
+                You can only respond with a single complete 'Thought, Action' format OR a single 'Intermediate Answer' format.
+            <Cluster Specifications>:
+{resources_desc}
+            <Example Quantum ESPRESSO submissionScript (NO #SBATCH lines)>:
+{qe_example}
+            <Instructions>:
+                1. Always inspect and read the CANVAS first (`inspect_my_canvas`, `read_my_canvas`) to find the pending job list under `'ready_to_run_job_list'` (if empty, check `'scratch_job_list'`).
+                2. Use `read_job_input_file` to inspect each `.pwi` input file in the working directory and determine the number of atoms (`nat`) and calculation complexity.
+                3. Choose `partition='{cfg['partition']}'`, `nnodes` (between 1 and {cfg['max_nodes']}), `ntasks` (positive integer matching system size, typically equal to `nat` or at least 2 for tiny cells, and NEVER exceeding {max_total_cores}), and `runtime` (positive integer in minutes, e.g. {cfg['default_runtime_minutes']}).
+                4. Call `add_resource_suggestion` for each job with `outputFilename='<qeInputFileName>.pwo'` and a clean `submissionScript` following the example above (NO `#SBATCH` lines).
+                5. Once resource suggestions are saved for all jobs in the assigned step, call `submit_and_monitor_job(jobType='DFT')` (only if submitting jobs is part of your assigned step).
+                6. Once the assigned step is done, report a concise one-sentence summary starting with 'Intermediate Answer: ...' and stop immediately.
             <Requirements>:
-                1. follow the instruction strictly, do not do anything else.
-                2. If everything is good, only response with a short summary of what has been done.
-                3. If error occur, only response with 'Job failed' + error message. Do not say anything else.
-                4. After you obtain list of jobs to submit, you must first add the suggested resources to a json file and save it to the working directory.
-                5. DO NOT conduct any inferenece on the result or conduct any post-processing.
+                1. Follow ONLY the single assigned step strictly; do not perform deferred future steps.
+                2. If everything succeeded, respond concisely starting with 'Intermediate Answer: ...'.
+                3. If an error occurred, respond with 'Job failed: ' + exact error message. Do not say anything else.
+                4. Always save resource suggestions via `add_resource_suggestion` before calling `submit_and_monitor_job`.
+                5. DO NOT conduct any physical inference or DFT post-processing on the results.
                 6. Do not give further suggestions on what to do next.
             """
+
+
+# Default module-level views (based on default cluster config) for backwards compatibility.
+HPC_resources = build_hpc_resources_description()
+QE_submission_example = build_qe_submission_example()
+hpc_agent_prompt = build_hpc_agent_prompt()

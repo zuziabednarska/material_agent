@@ -419,6 +419,94 @@ def read_working_file(
     return text
 
 
+_RY_TO_EV = 13.605693122994
+
+
+def summarize_qe_pwo_text(text: str, max_chars: int = 1200) -> str:
+    """Extract a compact, faithful summary of a Quantum ESPRESSO ``.pwo`` output.
+
+    Preserves status (``JOB DONE`` vs error/non-convergence), final converged
+    total energy (both in Ry as printed by QE and converted to eV), SCF
+    iteration count, key cutoffs/k-points/atom counts, and any QE ``WARNING:``
+    or ``Error in routine`` diagnostics. Keeps multi-file ``ReadFiles`` rounds
+    well inside 16k context windows.
+    """
+    if not text or not text.strip():
+        return "(empty .pwo file)"
+
+    lines = text.splitlines()
+    summary_lines: List[str] = []
+
+    job_done = any("JOB DONE." in ln for ln in lines)
+    ecutwfc = None
+    ecutrho = None
+    nat = None
+    ntyp = None
+    nkpts = None
+    dft_xc = None
+    final_energy_ry = None
+    scf_conv_line = None
+    warnings: List[str] = []
+    errors: List[str] = []
+
+    i = 0
+    while i < len(lines):
+        s = lines[i].strip()
+        low = s.lower()
+        if "kinetic-energy cutoff" in low:
+            ecutwfc = s
+        elif "charge density cutoff" in low:
+            ecutrho = s
+        elif "number of atoms/cell" in low:
+            nat = s
+        elif "number of atomic types" in low:
+            ntyp = s
+        elif "number of k points=" in low:
+            nkpts = s
+        elif "exchange-correlation" in low and dft_xc is None:
+            dft_xc = s
+        elif s.startswith("!") and "total energy" in low:
+            m = re.search(r"=\s*([-+]?\d+(?:\.\d+)?)\s*Ry", s, re.IGNORECASE)
+            if m:
+                final_energy_ry = float(m.group(1))
+        elif "convergence has been achieved" in low or "convergence not achieved" in low:
+            scf_conv_line = s
+        elif "error in routine" in low or ("from " in low and ": error #" in low):
+            block = [s]
+            for j in range(i + 1, min(len(lines), i + 3)):
+                nxt = lines[j].strip()
+                if nxt and not set(nxt) <= {"%"}:
+                    block.append(nxt)
+            errors.append(" | ".join(block))
+            i += 2
+            continue
+        elif low.startswith("warning:") and "card &" not in low:
+            warnings.append(s)
+        i += 1
+
+    status = "CONVERGED (JOB DONE)" if (job_done and final_energy_ry is not None and not errors) else (
+        "FAILED" if errors else ("FINISHED (no converged energy)" if job_done else "INCOMPLETE / FAILED")
+    )
+    summary_lines.append(f"Status: {status}")
+    if final_energy_ry is not None:
+        energy_ev = final_energy_ry * _RY_TO_EV
+        summary_lines.append(f"Total energy: {final_energy_ry:.8f} Ry ({energy_ev:.6f} eV)")
+    if scf_conv_line:
+        summary_lines.append(f"SCF: {scf_conv_line}")
+    for meta in (ecutwfc, ecutrho, nkpts, nat, ntyp, dft_xc):
+        if meta:
+            summary_lines.append(meta)
+    for w in list(dict.fromkeys(warnings))[:4]:
+        summary_lines.append(w)
+    for e in list(dict.fromkeys(errors))[:4]:
+        summary_lines.append(f"ERROR: {e}")
+
+    result = "\n".join(summary_lines)
+    if len(result) > max_chars:
+        return result[: max_chars - 20] + "\n... [truncated]"
+    return result
+
+
 def reset_token_usage() -> None:
     """Reset accumulated token usage records and seen message IDs for a new session."""
     var.TOKEN_USAGE.clear()

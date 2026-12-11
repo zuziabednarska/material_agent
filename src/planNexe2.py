@@ -77,6 +77,7 @@ from src.utils import (
     parse_bool,
     read_working_file,
     record_token_usage,
+    summarize_qe_pwo_text,
 )
 
 members = ["DFT_Agent", "HPC_Agent"]
@@ -84,6 +85,7 @@ OPTIONS = members
 MAX_SUPERVISOR_INSPECT_ROUNDS = 3
 MAX_SUPERVISOR_SCHEMA_RETRIES = 2
 MAX_WORKER_TOOL_RETRIES = 2
+MAX_SUPERVISOR_INSPECTED_CHARS = 12000
 _ARTIFACT_FILENAME_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_./-]*\.(?:pwi|pwo|xyz|traj))(?![A-Za-z0-9_.-])",
     re.IGNORECASE,
@@ -443,6 +445,12 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
     for round_idx in range(MAX_SUPERVISOR_INSPECT_ROUNDS + 1):
         if inspected_sections:
             inspected_files_str = "\n\n".join(inspected_sections)
+            if len(inspected_files_str) > MAX_SUPERVISOR_INSPECTED_CHARS:
+                omitted_total = len(inspected_files_str) - MAX_SUPERVISOR_INSPECTED_CHARS
+                inspected_files_str = (
+                    inspected_files_str[:MAX_SUPERVISOR_INSPECTED_CHARS]
+                    + f"\n... [total inspected files truncated by {omitted_total} chars to stay within context budget]"
+                )
         else:
             inspected_files_str = "(none yet)"
 
@@ -489,12 +497,41 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
                 with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
                     f.write(inspect_log + "\n")
 
+            used_chars = sum(len(s) for s in inspected_sections)
+            remaining_budget = max(1200, MAX_SUPERVISOR_INSPECTED_CHARS - used_chars)
+            new_item_count = (
+                sum(1 for f in req_files if f not in seen_files)
+                + sum(1 for k in req_keys if k not in seen_canvas_keys)
+            )
+            per_item_budget = max(
+                450,
+                min(6000, remaining_budget // max(1, new_item_count)),
+            )
+
             for fname in req_files:
                 if fname in seen_files:
                     inspected_sections.append(f"--- File: {fname} ---\n(already inspected above)")
                     continue
                 seen_files.add(fname)
-                content = read_working_file(fname, working_dir=var.my_WORKING_DIRECTORY)
+                if fname.strip().lower().endswith(".pwo"):
+                    raw_content = read_working_file(
+                        fname,
+                        working_dir=var.my_WORKING_DIRECTORY,
+                        max_chars=200000,
+                    )
+                    if raw_content.startswith("Error:"):
+                        content = raw_content
+                    else:
+                        content = summarize_qe_pwo_text(
+                            raw_content,
+                            max_chars=min(1200, per_item_budget),
+                        )
+                else:
+                    content = read_working_file(
+                        fname,
+                        working_dir=var.my_WORKING_DIRECTORY,
+                        max_chars=per_item_budget,
+                    )
                 section = f"--- File: {fname} ---\n{content}\n--- End File: {fname} ---"
                 inspected_sections.append(section)
                 if var.my_SAVE_DIALOGUE:
@@ -506,7 +543,9 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
                     inspected_sections.append(f"--- CANVAS['{key}'] ---\n(already inspected above)")
                     continue
                 seen_canvas_keys.add(key)
-                value = CANVAS.read(key)
+                value = str(CANVAS.read(key))
+                if len(value) > per_item_budget:
+                    value = value[:per_item_budget] + f"\n... [truncated {len(value) - per_item_budget} chars]"
                 section = f"--- CANVAS['{key}'] ---\n{value}\n--- End CANVAS['{key}'] ---"
                 inspected_sections.append(section)
                 if var.my_SAVE_DIALOGUE:

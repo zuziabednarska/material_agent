@@ -46,7 +46,7 @@ import re
 import sqlite3
 import time
 from copy import deepcopy
-from typing import Annotated, Any, Dict, List, Literal, Tuple
+from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
 
 import ase.build
 import numpy as np
@@ -248,6 +248,107 @@ def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure
     return f"Surface with adsorbate saved at {relaPath}"
 
 
+def _sanitize_qe_job_stem(filename: str) -> str:
+    """Return a filesystem- and Fortran-safe job stem derived from a ``.pwi`` filename."""
+    stem = os.path.splitext(os.path.basename((filename or "").strip()))[0]
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", stem).strip("._-")
+    return cleaned or "qe_job"
+
+
+def _infer_ecutrho_multiplier(pp_names: List[str], pseudo_dir: Optional[str] = None) -> int:
+    """Return recommended ``ecutrho / ecutwfc`` multiplier (8 for USPP/PAW, 4 for NC).
+
+    Checks both the pseudopotential filename conventions (SSSP / GBRV / PSlibrary)
+    and, when available on disk, the UPF header flags (``is_ultrasoft``, ``is_paw``,
+    ``pseudo_type``).
+    """
+    uspp_paw_tokens = ("uspp", "paw", "rrkjus", "kjpaw", "gbrv")
+    for raw_pp in pp_names:
+        pp = os.path.basename((raw_pp or "").strip())
+        low = pp.lower()
+        if any(tok in low for tok in uspp_paw_tokens):
+            return 8
+        if pseudo_dir and pp:
+            upf_path = os.path.join(pseudo_dir, pp)
+            if os.path.isfile(upf_path):
+                try:
+                    with open(upf_path, "r", errors="replace") as f:
+                        header = f.read(4096).lower()
+                    if (
+                        'is_ultrasoft="t"' in header
+                        or 'is_paw="t"' in header
+                        or 'pseudo_type="us"' in header
+                        or 'pseudo_type="paw"' in header
+                        or "ultrasoft" in header
+                    ):
+                        return 8
+                except OSError:
+                    pass
+    return 4
+
+
+def _extract_pp_names_from_pwi_lines(lines: List[str]) -> List[str]:
+    """Extract ``.UPF`` pseudopotential filenames referenced in QE ``.pwi`` lines."""
+    pp_names: List[str] = []
+    for line in lines:
+        for tok in line.split():
+            if tok.lower().endswith(".upf"):
+                pp_names.append(tok)
+    return pp_names
+
+
+def _rewrite_qe_control_isolation(
+    lines: List[str],
+    job_stem: str,
+    working_directory: str,
+    force_disk_io_none: bool = True,
+) -> List[str]:
+    """Ensure a QE ``.pwi`` file uses an isolated ``outdir`` and ``prefix`` to prevent parallel I/O races.
+
+    Rewrites (or inserts into ``&CONTROL``) ``outdir = './out/<job_stem>'``,
+    ``prefix = '<job_stem>'``, and optionally ``disk_io = 'none'`` (safe and
+    fast for independent ``scf`` convergence/EOS scans). Also creates the
+    target ``./out/<job_stem>`` directory so Fortran ``pw.x`` never fails on
+    missing parent directories.
+    """
+    outdir_rel = f"./out/{job_stem}"
+    os.makedirs(os.path.join(working_directory, "out", job_stem), exist_ok=True)
+
+    has_outdir = False
+    has_prefix = False
+    has_disk_io = False
+    control_idx = None
+    updated = list(lines)
+
+    for i, line in enumerate(updated):
+        stripped = line.strip()
+        low = stripped.lower()
+        if low.startswith("&control"):
+            control_idx = i
+        elif re.match(r"^outdir\s*=", low):
+            updated[i] = f"   outdir           = '{outdir_rel}'\n"
+            has_outdir = True
+        elif re.match(r"^prefix\s*=", low):
+            updated[i] = f"   prefix           = '{job_stem}'\n"
+            has_prefix = True
+        elif force_disk_io_none and re.match(r"^disk_io\s*=", low):
+            updated[i] = "   disk_io          = 'none'\n"
+            has_disk_io = True
+
+    if control_idx is not None:
+        inserts = []
+        if not has_outdir:
+            inserts.append(f"   outdir           = '{outdir_rel}'\n")
+        if not has_prefix:
+            inserts.append(f"   prefix           = '{job_stem}'\n")
+        if force_disk_io_none and not has_disk_io:
+            inserts.append("   disk_io          = 'none'\n")
+        if inserts:
+            updated[control_idx + 1 : control_idx + 1] = inserts
+
+    return updated
+
+
 @tool
 def write_QE_script_w_ASE(
     listofElements: Annotated[List[str], "List of distinct element symbols in the unit cell"],
@@ -257,13 +358,13 @@ def write_QE_script_w_ASE(
     ensembleCalculation: Annotated[bool, "Whether this calculation is ensemble calculation"] = False,
     calculation: Annotated[str, "Type of calculation to perform, e.g. 'scf', 'relax', or 'ensemble'. Set to 'ensemble', when running ensemble calculation"] = 'scf',
     restart_mode: Annotated[Literal['from_scratch', 'restart'], "Restart mode"] = 'from_scratch',
-    prefix: Annotated[str, "Prefix for the output files"] = 'qe',
-    disk_io: Annotated[Literal['none', 'minimal', 'nowf', 'low', 'medium', 'high'], "Disk I/O level"] = 'low',
+    prefix: Annotated[str, "Prefix for the output files (leave 'qe' to auto-derive unique prefix from filename)"] = 'qe',
+    disk_io: Annotated[Literal['none', 'minimal', 'nowf', 'low', 'medium', 'high'], "Disk I/O level ('none' recommended for independent scf runs)"] = 'none',
     ibrav: Annotated[int, "Bravais-lattice index. Must be 0 because ASE writes explicit CELL_PARAMETERS."] = 0,
     nat: Annotated[int, "Number of atoms in the unit cell (0 = auto-computed from inputAtomsDir)"] = 0,
     ntyp: Annotated[int, "Number of atom types in the unit cell (0 = auto-computed from inputAtomsDir)"] = 0,
     ecutwfc: Annotated[float, "kinetic energy cutoff (Ry) for wavefunctions, typically between 30-100 Ry"] = 50.0,
-    ecutrho: Annotated[float, "Kinetic energy cutoff (Ry) for charge density and potential (0 = auto-computed as ecutwfc*4)"] = 0.0,
+    ecutrho: Annotated[float, "Kinetic energy cutoff (Ry) for charge density and potential (0 = auto-computed: 8*ecutwfc for USPP/PAW, 4*ecutwfc for norm-conserving)"] = 0.0,
     occupations: Annotated[Literal['smearing', 'tetrahedra', 'tetrahedra_lin', 'tetrahedra_opt', 'fixed', 'from_input'], "Occupation type"] = 'smearing',
     smearing: Annotated[Literal['gaussian', 'methfessel-paxton', 'marzari-vanderbilt', 'fermi-dirac'], "Smearing type, please start with methfessel-paxton first"] = 'methfessel-paxton',
     degauss: Annotated[float, "value of the gaussian spreading (Ry) for brillouin-zone integration in metals."] = 0.02,
@@ -297,19 +398,6 @@ def write_QE_script_w_ASE(
     if len(listofElements) != len(ppfiles) or not listofElements:
         return "Invalid listofElements/ppfiles: both lists must be non-empty and have the same length."
 
-    disk_io = disk_io or 'none'
-    if ecutwfc <= 0:
-        return f"Invalid ecutwfc={ecutwfc}: must be a positive number (typically 30-100 Ry)."
-    if ecutrho <= 0:
-        ecutrho = float(ecutwfc) * 4.0
-    elif float(ecutrho) < 4.0 * float(ecutwfc):
-        return (
-            f"Inconsistent cutoffs: ecutrho={ecutrho} Ry is less than 4 * ecutwfc "
-            f"(ecutwfc={ecutwfc} Ry, minimum ecutrho={4.0 * float(ecutwfc)} Ry). "
-            "Did you omit the `ecutwfc` argument (which defaults to 50.0 Ry)? "
-            "Please explicitly pass `ecutwfc` (and either omit `ecutrho` or set `ecutrho >= 4 * ecutwfc`)."
-        )
-
     # assemble the pseudopotentials dict from the list of elements and pseudopotentials
     pseudo_dir = var.OTHER_GLOBAL_VARIABLES.get("PSEUDO_DIR")
     if not pseudo_dir:
@@ -328,6 +416,20 @@ def write_QE_script_w_ASE(
         if not cleaned_pseudo or not os.path.isfile(candidate_path) or os.path.getsize(candidate_path) == 0:
             return f"Invalid pseudopotential file: {pseudo}. Make sure to supply the correct pseudopotential file name."
         pseudopotentials[element] = cleaned_pseudo
+
+    disk_io = disk_io or ('none' if (calculation == 'scf' and restart_mode == 'from_scratch') else 'low')
+    if ecutwfc <= 0:
+        return f"Invalid ecutwfc={ecutwfc}: must be a positive number (typically 30-100 Ry)."
+    if ecutrho <= 0:
+        rho_mult = _infer_ecutrho_multiplier(list(pseudopotentials.values()), resolved_pseudo_dir)
+        ecutrho = float(ecutwfc) * float(rho_mult)
+    elif float(ecutrho) < 4.0 * float(ecutwfc):
+        return (
+            f"Inconsistent cutoffs: ecutrho={ecutrho} Ry is less than 4 * ecutwfc "
+            f"(ecutwfc={ecutwfc} Ry, minimum ecutrho={4.0 * float(ecutwfc)} Ry). "
+            "Did you omit the `ecutwfc` argument (which defaults to 50.0 Ry)? "
+            "Please explicitly pass `ecutwfc` (and either omit `ecutrho` or set `ecutrho >= 4 * ecutwfc`)."
+        )
 
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
     DirOfInterests = WORKING_DIRECTORY.split('/')[-1]
@@ -377,6 +479,10 @@ def write_QE_script_w_ASE(
     ntyp = len(set(atoms.get_chemical_symbols()))
 
     filenameWDir = os.path.join(WORKING_DIRECTORY, filename)
+    job_stem = _sanitize_qe_job_stem(filename)
+    effective_prefix = job_stem if (not prefix or prefix.strip() in {"qe", ""}) else prefix.strip()
+    outdir_rel = f"./out/{job_stem}"
+    os.makedirs(os.path.join(WORKING_DIRECTORY, "out", job_stem), exist_ok=True)
 
     kpoints = [
         2 * ((np.ceil(2 * np.pi / np.linalg.norm(ii) / kspacing).astype(int)) // 2 + 1) for ii in atoms.cell
@@ -396,9 +502,9 @@ def write_QE_script_w_ASE(
           input_data={
               'calculation': calculation,
               'restart_mode': restart_mode,
-              'prefix': prefix,
+              'prefix': effective_prefix,
               'pseudo_dir': resolved_pseudo_dir,
-              'outdir': './out',
+              'outdir': outdir_rel,
               'disk_io': disk_io,
               'ibrav': ibrav,
               'nat': nat,
@@ -508,9 +614,21 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
     except Exception:
         return "Invalid input file, please inspect CANVAS and select the correct template file."
 
+    with open(input_file, 'r') as f:
+        template_lines = f.readlines()
+
+    pseudo_dir = var.OTHER_GLOBAL_VARIABLES.get("PSEUDO_DIR")
+    resolved_pseudo_dir = (
+        os.path.abspath(os.path.expanduser(str(pseudo_dir).strip())) if pseudo_dir else None
+    )
+    rho_mult = _infer_ecutrho_multiplier(
+        _extract_pp_names_from_pwi_lines(template_lines), resolved_pseudo_dir
+    )
+
     cell = atom.cell
     ecutwfc_max = max(ecutwfc)
     kspacing_min = min(kspacing)
+    tmpName = os.path.splitext(input_file_name)[0].split('_k_')[0]
     job_list_dict = {}
     job_list = []
 
@@ -527,24 +645,29 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
                 else:
                     kpoints[i] += 1
 
-        with open(input_file, 'r') as f:
-            lines = f.readlines()
-            for i, line in enumerate(lines):
-                if 'ecutwfc' in line:
-                    lines[i] = f'    ecutwfc = {ecutwfc_max},\n'
-                if 'ecutrho' in line:
-                    lines[i] = f"    ecutrho = {ecutwfc_max*4},\n"
-                if 'K_POINTS' in line:
-                    lines[i + 1] = ' '.join(map(str, kpoints)) + ' 0 0 0' + '\n'
+        new_file_name = f'{tmpName}_k_{k}_ecutwfc_{ecutwfc_max}.pwi'
+        lines = list(template_lines)
+        for i, line in enumerate(lines):
+            if 'ecutwfc' in line:
+                lines[i] = f'    ecutwfc = {ecutwfc_max},\n'
+            if 'ecutrho' in line:
+                lines[i] = f"    ecutrho = {ecutwfc_max * rho_mult},\n"
+            if 'K_POINTS' in line:
+                lines[i + 1] = ' '.join(map(str, kpoints)) + ' 0 0 0' + '\n'
 
-            tmpName = os.path.splitext(input_file_name)[0].split('_k_')[0]
-            new_file_name = f'{tmpName}_k_{k}_ecutwfc_{ecutwfc_max}.pwi'
-            print(new_file_name)
-            job_list_dict[new_file_name] = {'k': k, 'ecutwfc': ecutwfc_max}
-            new_input_file = os.path.join(WORKING_DIRECTORY, new_file_name)
-            job_list.append(new_file_name)
-            with open(new_input_file, 'w') as f:
-                f.writelines(lines)
+        lines = _rewrite_qe_control_isolation(
+            lines,
+            job_stem=_sanitize_qe_job_stem(new_file_name),
+            working_directory=WORKING_DIRECTORY,
+            force_disk_io_none=True,
+        )
+
+        print(new_file_name)
+        job_list_dict[new_file_name] = {'k': k, 'ecutwfc': ecutwfc_max}
+        new_input_file = os.path.join(WORKING_DIRECTORY, new_file_name)
+        job_list.append(new_file_name)
+        with open(new_input_file, 'w') as f:
+            f.writelines(lines)
 
     # Generate the input script for finest kspacing different ecutwfc
     for e in ecutwfc:
@@ -559,22 +682,28 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
                 else:
                     kpoints[i] += 1
 
-        with open(input_file, 'r') as f:
-            lines = f.readlines()
-            for i, line in enumerate(lines):
-                if 'ecutwfc' in line:
-                    lines[i] = f'    ecutwfc = {e},\n'
-                if 'ecutrho' in line:
-                    lines[i] = f"    ecutrho = {e*4},\n"
-                if 'K_POINTS' in line:
-                    lines[i + 1] = ' '.join(map(str, kpoints)) + ' 0 0 0' + '\n'
+        new_file_name = f'{tmpName}_k_{kspacing_min}_ecutwfc_{e}.pwi'
+        lines = list(template_lines)
+        for i, line in enumerate(lines):
+            if 'ecutwfc' in line:
+                lines[i] = f'    ecutwfc = {e},\n'
+            if 'ecutrho' in line:
+                lines[i] = f"    ecutrho = {e * rho_mult},\n"
+            if 'K_POINTS' in line:
+                lines[i + 1] = ' '.join(map(str, kpoints)) + ' 0 0 0' + '\n'
 
-            new_file_name = f'{os.path.splitext(input_file_name)[0]}_k_{kspacing_min}_ecutwfc_{e}.pwi'
-            job_list_dict[new_file_name] = {'k': kspacing_min, 'ecutwfc': e}
-            new_input_file = os.path.join(WORKING_DIRECTORY, new_file_name)
-            job_list.append(new_file_name)
-            with open(new_input_file, 'w') as f:
-                f.writelines(lines)
+        lines = _rewrite_qe_control_isolation(
+            lines,
+            job_stem=_sanitize_qe_job_stem(new_file_name),
+            working_directory=WORKING_DIRECTORY,
+            force_disk_io_none=True,
+        )
+
+        job_list_dict[new_file_name] = {'k': kspacing_min, 'ecutwfc': e}
+        new_input_file = os.path.join(WORKING_DIRECTORY, new_file_name)
+        job_list.append(new_file_name)
+        with open(new_input_file, 'w') as f:
+            f.writelines(lines)
 
     job_list = list(set(job_list))
     old_job_list = CANVAS.canvas.get('ready_to_run_job_list', []).copy()
@@ -606,6 +735,17 @@ def generate_eos_test(input_file_name: str, kspacing: float, ecutwfc: int, stepS
     except Exception:
         return "Invalid input file, try inspect the shared CANVAS and use the inital pwi file as the input file"
 
+    with open(input_file, 'r') as f:
+        template_lines = f.readlines()
+
+    pseudo_dir = var.OTHER_GLOBAL_VARIABLES.get("PSEUDO_DIR")
+    resolved_pseudo_dir = (
+        os.path.abspath(os.path.expanduser(str(pseudo_dir).strip())) if pseudo_dir else None
+    )
+    rho_mult = _infer_ecutrho_multiplier(
+        _extract_pp_names_from_pwi_lines(template_lines), resolved_pseudo_dir
+    )
+
     job_list = []
 
     cell = atom.cell
@@ -621,21 +761,28 @@ def generate_eos_test(input_file_name: str, kspacing: float, ecutwfc: int, stepS
                 kpoints[i] += 1
 
     for scale in np.linspace(1 - stepSize * 2, 1 + stepSize * 2, 5):
-        with open(input_file, 'r') as f:
-            lines = f.readlines()
+        scale_val = round(float(scale), 6)
+        new_file_name = f"{prefix}_{scale_val}.pwi"
+        lines = list(template_lines)
         for i, line in enumerate(lines):
             if 'ecutwfc' in line:
                 lines[i] = f"    ecutwfc = {ecutwfc},\n"
             if 'ecutrho' in line:
-                lines[i] = f"    ecutrho = {ecutwfc*4},\n"
+                lines[i] = f"    ecutrho = {ecutwfc * rho_mult},\n"
             if 'CELL_PARAMETERS' in line:
-                lines[i + 1] = f"{cell[0][0]*scale} {cell[0][1]*scale} {cell[0][2]*scale}\n"
-                lines[i + 2] = f"{cell[1][0]*scale} {cell[1][1]*scale} {cell[1][2]*scale}\n"
-                lines[i + 3] = f"{cell[2][0]*scale} {cell[2][1]*scale} {cell[2][2]*scale}\n"
+                lines[i + 1] = f"{cell[0][0]*scale_val} {cell[0][1]*scale_val} {cell[0][2]*scale_val}\n"
+                lines[i + 2] = f"{cell[1][0]*scale_val} {cell[1][1]*scale_val} {cell[1][2]*scale_val}\n"
+                lines[i + 3] = f"{cell[2][0]*scale_val} {cell[2][1]*scale_val} {cell[2][2]*scale_val}\n"
             if 'K_POINTS' in line:
                 lines[i + 1] = f"{kpoints[0]} {kpoints[1]} {kpoints[2]} 0 0 0\n"
 
-        new_file_name = f"{prefix}_{scale}.pwi"
+        lines = _rewrite_qe_control_isolation(
+            lines,
+            job_stem=_sanitize_qe_job_stem(new_file_name),
+            working_directory=WORKING_DIRECTORY,
+            force_disk_io_none=True,
+        )
+
         job_list.append(new_file_name)
         new_file = os.path.join(WORKING_DIRECTORY, new_file_name)
         with open(new_file, 'w') as f:

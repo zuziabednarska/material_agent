@@ -51,6 +51,8 @@ dft_agent_prompt = """
                 14. Do not report absolute path.
                 15. when calculating formation energies, convergence test on DFT parameters should be done on one representative system with both the adsorbate and the surface.
                 16. If a job is having issue, i.e. didn't converge or not accurate enough, use the right tool to get suggestions on how to modify the input file to fix the issue.
+                17. STRICT ANTI-HALLUCINATION RULE: NEVER invent, round, or copy an experimental or initial value from the prompt onto CANVAS as a calculated DFT result. If your assigned step asks to read/analyze an output file that does NOT exist in `finished_job_list` (or is still pending in `ready_to_run_job_list`), DO NOT call `write_my_canvas` with a guessed value — immediately reply: "Intermediate Answer: Cannot complete step — required job output does not exist yet (pending in ready_to_run_job_list); delegate to HPC_Agent first."
+                18. To compute an equilibrium lattice constant for a crystal, use `generate_eos_test` + `calculate_lc` (or `calculation='vc-relax'`), NEVER fixed-cell `calculation='relax'`.
             """
 
 

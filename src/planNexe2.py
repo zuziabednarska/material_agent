@@ -739,6 +739,7 @@ Background user request (reference only — do NOT complete the whole request in
 STRICT SCOPE RULE:
 - Perform ONLY the single assigned step above ("{task.step}").
 - Do NOT perform any of the deferred future steps listed above.
+- NEVER fabricate or copy an experimental/initial number onto CANVAS without a real tool output; if a required job is still pending in `ready_to_run_job_list` (not yet in `finished_job_list`), report that it must be submitted by HPC_Agent first.
 - Record the output of this single step on CANVAS if applicable, then STOP immediately and reply with a single sentence starting with "Intermediate Answer: ...".
 """
 

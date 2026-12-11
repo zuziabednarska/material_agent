@@ -33,8 +33,6 @@ Local hardening applied for small open-weight LLMs & real SSSP libraries:
       ``nat``/``ntyp``/``ecutrho``, enforces ``ibrav=0``, and writes an absolute ``pseudo_dir``.
 
 Known upstream limitations tracked during the ICM audit:
-    * ``add_resource_suggestion`` currently overwrites agent-suggested SLURM
-      parameters with hardcoded Artemis defaults (``venkvis-cpu``, ``ntasks=48``).
     * ``generateSurface_and_getPossibleSite`` hardcodes ``a_dict = {'Pt': 3.92}``
       and ``supercell_dim[-1] = 6``.
 """
@@ -69,6 +67,7 @@ from src.myCANVAS import CANVAS
 from src.utils import (
     add_to_database,
     create_pysqa_prerequisites,
+    get_hpc_config,
     initialize_database,
     read_BEEF_output,
     record_token_usage,
@@ -1018,51 +1017,135 @@ def read_energy_from_output(jobFileIdx: Annotated[List[int], "indexs of files in
 
 @tool
 def add_resource_suggestion(
-    qeInputFileName: str,
-    partition: str,
-    nnodes: int,
-    ntasks: int,
-    runtime: Annotated[str, "Time limit for the job, in minutes"],
-    submissionScript: Annotated[str, "submission script based on the types of jobs. Do not include any #SBATCH stuff. output filename must be <full input filename with extension>.<output_file_type>"],
-    outputFilename: Annotated[str, "the output filename of the job"],
-) -> Annotated[str, "source suggestion saved location"]:
-    """
-    After agent generate resource suggestions and submission script based on the DFT input file, add it to the json file "resource_suggestions.json" in the WORKING_DIRECTORY.
-    output filename must be <full input filename with extension>.<output_file_type>, 
-    For example: {"input1.pwi": {"nnodes": 2, "ntasks": 4, "runtime": 60, "submissionScript": "
-spack load quantum-espresso@7.2\n \
-\n \
-echo "Job started on `hostname` at `date`"\n \
-\n \
-mpirun pw.x -i input1.pwi > input1.pwi.pwo\n \
-\n \
-echo " "\n \
-echo "Job Ended at `date`"
-    ", "outputFilename": "input1.pwi.pwo"}, "gpawScript.py": {"nnodes": 1, "ntasks": 1, "runtime": 30, "submissionScript": "
-echo "Job started on `hostname` at `date`"\n \
-\n \
-export GPAW_SETUP_PATH=/nfs/turbo/coe-venkvis/ziqiw-turbo/material_agent/gpaw-setups-24.11.0\n \
-spack load py-gpaw\n \
-\n \
-python gpawScript.py\n \
-echo " "\n \
-echo "Job Ended at `date`"\n \
-    ", "outputFilename": ""}}
-    """
-    if not isinstance(partition, str) or not isinstance(nnodes, int) or not isinstance(ntasks, int) or not isinstance(runtime, str):
-        return "Invalid input, please check the input format"
+    qeInputFileName: Annotated[str, "Filename of the DFT input script in the working directory (e.g., 'Li_bcc.pwi')"],
+    partition: Annotated[str, "SLURM partition name matching the configured cluster (e.g., 'topola')"],
+    nnodes: Annotated[int, "Number of compute nodes to request (positive integer)"],
+    ntasks: Annotated[int, "Total number of MPI tasks/cores to request (positive integer within cluster node limits)"],
+    runtime: Annotated[int, "Wall-time limit for the job in minutes (positive integer, e.g., 60)"],
+    submissionScript: Annotated[str, "Shell commands to run the calculation (do NOT include #SBATCH headers). Must write output to <qeInputFileName>.pwo."],
+    outputFilename: Annotated[str, "Expected output filename, e.g., '<qeInputFileName>.pwo'"],
+) -> Annotated[str, "Confirmation of saved resource suggestion or validation error message"]:
+    """Validate and save per-job SLURM resource suggestions and execution script into resource_suggestions.db in WORKING_DIRECTORY.
 
+    Do not include #SBATCH directives in submissionScript (they are generated automatically from cluster configuration).
+    For Quantum ESPRESSO (.pwi) jobs, outputFilename must be '<qeInputFileName>.pwo'.
+    """
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
+    hpc_cfg = get_hpc_config()
 
-    new_resource_dict = {qeInputFileName: {"partition": "venkvis-cpu", "nnodes": 1, "ntasks": 48, "runtime": 2800, "submissionScript": submissionScript, "outputFilename": outputFilename}}
+    clean_input = os.path.basename((qeInputFileName or "").strip())
+    if not clean_input:
+        return "Invalid qeInputFileName: empty filename provided."
 
-    db_file = os.path.join(WORKING_DIRECTORY, 'resource_suggestions.db')
+    input_path = os.path.join(WORKING_DIRECTORY, clean_input)
+    if not os.path.isfile(input_path):
+        available = sorted(
+            f for f in os.listdir(WORKING_DIRECTORY)
+            if os.path.isfile(os.path.join(WORKING_DIRECTORY, f)) and f.endswith(".pwi")
+        ) if os.path.isdir(WORKING_DIRECTORY) else []
+        return (
+            f"Input file '{clean_input}' not found in working directory. "
+            f"Available .pwi files: {available}. Check CANVAS and supply an existing filename."
+        )
+
+    clean_partition = (partition or "").strip() or hpc_cfg["partition"]
+    expected_partition = hpc_cfg["partition"]
+    if clean_partition != expected_partition:
+        return (
+            f"Invalid partition '{clean_partition}': configured cluster '{hpc_cfg['cluster_name']}' "
+            f"uses partition '{expected_partition}'. Please call add_resource_suggestion with "
+            f"partition='{expected_partition}'."
+        )
+
+    if isinstance(nnodes, bool) or not isinstance(nnodes, int) or nnodes < 1:
+        return f"Invalid nnodes={nnodes}: must be a positive integer."
+    if nnodes > hpc_cfg["max_nodes"]:
+        return (
+            f"Invalid nnodes={nnodes}: exceeds configured HPC_MAX_NODES={hpc_cfg['max_nodes']} "
+            f"for cluster '{hpc_cfg['cluster_name']}'."
+        )
+
+    max_allowed_tasks = nnodes * hpc_cfg["max_cores_per_node"]
+    if isinstance(ntasks, bool) or not isinstance(ntasks, int) or ntasks < 1:
+        return f"Invalid ntasks={ntasks}: must be a positive integer."
+    if ntasks > max_allowed_tasks:
+        return (
+            f"Invalid ntasks={ntasks}: exceeds {max_allowed_tasks} cores "
+            f"({nnodes} node(s) x {hpc_cfg['max_cores_per_node']} cores/node on '{hpc_cfg['cluster_name']}')."
+        )
+
+    try:
+        runtime_min = int(str(runtime).strip())
+    except (TypeError, ValueError):
+        return f"Invalid runtime={runtime!r}: must be a positive integer number of minutes (e.g., 60)."
+    if runtime_min < 1 or runtime_min > hpc_cfg["max_runtime_minutes"]:
+        return (
+            f"Invalid runtime={runtime_min} min: must be between 1 and "
+            f"{hpc_cfg['max_runtime_minutes']} minutes ({hpc_cfg['max_walltime_hours']} h)."
+        )
+
+    clean_script = (submissionScript or "").strip()
+    if not clean_script:
+        return "Invalid submissionScript: script body cannot be empty."
+
+    if any(line.lstrip().startswith("#SBATCH") for line in clean_script.splitlines()):
+        return (
+            "Invalid submissionScript: do NOT include '#SBATCH' directives in submissionScript. "
+            "SLURM headers are added automatically from cluster configuration."
+        )
+
+    qe_load_cmd = hpc_cfg["qe_load_cmd"]
+    mpi_cmd = hpc_cfg["mpi_cmd"]
+    if "spack load" in clean_script.lower() and "spack" not in qe_load_cmd.lower():
+        return (
+            f"Invalid submissionScript: 'spack load' is not configured for cluster '{hpc_cfg['cluster_name']}'. "
+            f"Use '{qe_load_cmd}' and launch Quantum ESPRESSO with '{mpi_cmd} pw.x -i {clean_input} > {clean_input}.pwo'."
+        )
+
+    clean_output = os.path.basename((outputFilename or "").strip())
+    if clean_input.endswith(".pwi"):
+        expected_output = f"{clean_input}.pwo"
+        if not clean_output:
+            clean_output = expected_output
+        elif clean_output != expected_output:
+            return (
+                f"Invalid outputFilename '{clean_output}': for Quantum ESPRESSO input '{clean_input}', "
+                f"outputFilename must be '{expected_output}'."
+            )
+        if "pw.x" not in clean_script:
+            return (
+                f"Invalid submissionScript: Quantum ESPRESSO input '{clean_input}' must invoke 'pw.x' "
+                f"(e.g., '{mpi_cmd} pw.x -i {clean_input} > {expected_output}')."
+            )
+        if clean_input not in clean_script or expected_output not in clean_script:
+            return (
+                f"Invalid submissionScript: script must read '{clean_input}' and redirect output to '{expected_output}' "
+                f"(e.g., '{mpi_cmd} pw.x -i {clean_input} > {expected_output}')."
+            )
+
+    new_resource_dict = {
+        clean_input: {
+            "partition": clean_partition,
+            "nnodes": nnodes,
+            "ntasks": ntasks,
+            "runtime": runtime_min,
+            "submissionScript": clean_script,
+            "outputFilename": clean_output,
+        }
+    }
+
+    db_file = os.path.join(WORKING_DIRECTORY, "resource_suggestions.db")
     if not os.path.exists(db_file):
         initialize_database(db_file)
 
     add_to_database(new_resource_dict, db_file)
 
-    return f"Resource suggestion for {qeInputFileName} saved scucessfully"
+    return (
+        f"Resource suggestion for {clean_input} saved successfully "
+        f"(cluster={hpc_cfg['cluster_name']}, partition={clean_partition}, "
+        f"nnodes={nnodes}, ntasks={ntasks}, runtime={runtime_min} min, "
+        f"outputFilename={clean_output})"
+    )
 
 
 @tool

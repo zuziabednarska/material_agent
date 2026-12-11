@@ -441,6 +441,14 @@ def write_QE_script_w_ASE(
             "structure file (e.g., via init_structure_data to generate a .xyz file) and pass its path."
         )
 
+    # If the agent passed a CANVAS key (e.g. 'Ca_fcc_structure') rather than the
+    # underlying filename ('Ca-fcc.xyz'), resolve it transparently.
+    if not os.path.exists(tmpinputAtomsDir) and not os.path.exists(os.path.join(WORKING_DIRECTORY, tmpinputAtomsDir)):
+        canvas_val = CANVAS.canvas.get(tmpinputAtomsDir)
+        if isinstance(canvas_val, str) and canvas_val.strip():
+            print(f"[write_QE_script_w_ASE] Resolved CANVAS key '{tmpinputAtomsDir}' -> '{canvas_val.strip()}'")
+            tmpinputAtomsDir = canvas_val.strip()
+
     resolved_path = tmpinputAtomsDir
     if not os.path.isabs(resolved_path) and not os.path.exists(resolved_path):
         if (
@@ -460,9 +468,17 @@ def write_QE_script_w_ASE(
         resolved_path += '.pwo'
 
     if not os.path.isfile(resolved_path):
+        avail = []
+        if WORKING_DIRECTORY and os.path.isdir(WORKING_DIRECTORY):
+            avail = sorted(
+                f for f in os.listdir(WORKING_DIRECTORY)
+                if f.lower().endswith((".xyz", ".traj", ".cif"))
+                and os.path.isfile(os.path.join(WORKING_DIRECTORY, f))
+            )
+        avail_hint = f" Existing structure files in working directory: {avail}." if avail else ""
         return (
-            f"Invalid inputAtomsDir '{tmpinputAtomsDir}': file not found at '{resolved_path}'. "
-            f"Make sure to supply either an existing structure filename inside '{WORKING_DIRECTORY}' "
+            f"Invalid inputAtomsDir '{tmpinputAtomsDir}': file not found at '{resolved_path}'.{avail_hint} "
+            f"Make sure to supply an existing structure filename inside '{WORKING_DIRECTORY}' "
             "or create the structure file first (e.g., via init_structure_data)."
         )
 

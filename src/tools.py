@@ -1325,7 +1325,7 @@ def add_resource_suggestion(
 _ACTIVE_PYSQA_STATES = {"pending", "running", "queued", "refresh"}
 
 
-def _read_stderr_tail(working_directory: str, input_file: str, max_chars: int = 400) -> str:
+def _read_stderr_tail(working_directory: str, input_file: str, max_chars: int = 240) -> str:
     """Return a short tail snippet of `<input_file>.err` if present and non-empty."""
     err_path = os.path.join(working_directory, f"{input_file}.err")
     if not os.path.isfile(err_path):
@@ -1338,6 +1338,53 @@ def _read_stderr_tail(working_directory: str, input_file: str, max_chars: int = 
         return text[-max_chars:] if len(text) > max_chars else text
     except OSError:
         return ""
+
+
+def _read_qe_pwo_diagnostic(out_path: str, max_chars: int = 260) -> str:
+    """Extract concise Quantum ESPRESSO error/warning diagnostics from a ``.pwo`` file."""
+    if not out_path or not os.path.isfile(out_path):
+        return "output file missing"
+    try:
+        with open(out_path, "r", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        return ""
+    if not lines:
+        return "output file is empty"
+
+    highlights: List[str] = []
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        low = stripped.lower()
+        if "error in routine" in low or "from " in low and ": error #" in low:
+            block = [stripped]
+            for j in range(i + 1, min(len(lines), i + 3)):
+                nxt = lines[j].strip()
+                if nxt and not set(nxt) <= {"%"}:
+                    block.append(nxt)
+            highlights.append(" | ".join(block))
+            i += 2
+            continue
+        if (
+            "convergence not achieved" in low
+            or "warning: integrated charge" in low
+            or "stopping ..." in low
+        ):
+            highlights.append(stripped)
+        i += 1
+
+    if highlights:
+        # Preserve order, deduplicate, prefer the last relevant diagnostics
+        dedup = list(dict.fromkeys(highlights))
+        summary = "; ".join(dedup)
+    else:
+        tail = [ln.strip() for ln in lines[-5:] if ln.strip()]
+        summary = " | ".join(tail)
+
+    if len(summary) > max_chars:
+        return summary[-max_chars:]
+    return summary
 
 
 @tool
@@ -1492,8 +1539,12 @@ def submit_and_monitor_job(
             numberOfSucc += 1
         except Exception as exc:
             notConvergedJobs.append(job)
+            exc_msg = str(exc).strip() or type(exc).__name__
+            pwo_diag = _read_qe_pwo_diagnostic(out_path)
             err_tail = _read_stderr_tail(WORKING_DIRECTORY, job)
-            detail = f"{job} ({exc})"
+            detail = f"{job} ({exc_msg})"
+            if pwo_diag:
+                detail += f" [pwo: {pwo_diag}]"
             if err_tail:
                 detail += f" [stderr: {err_tail}]"
             failed_details.append(detail)

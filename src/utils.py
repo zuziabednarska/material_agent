@@ -702,6 +702,9 @@ def create_pysqa_prerequisites(
         "#SBATCH --output={{errNoutName}}.out\n"
         f"{extra_sbatch_block}"
         "\n"
+        "# Clear inherited parent-job SLURM task/memory variables on nested sbatch\n"
+        "unset SLURM_NTASKS_PER_NODE SLURM_CPUS_PER_TASK SLURM_MEM_PER_NODE 2>/dev/null || true\n"
+        "\n"
         "{{command}}\n"
     )
 

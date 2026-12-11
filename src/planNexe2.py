@@ -275,29 +275,52 @@ def _format_steps_for_prompt(
     return "\n".join(rendered)
 
 
+_LATTICE_CONSTANT_TASK_RE = re.compile(r"\blatti[ce]*\s+constant\b", re.IGNORECASE)
+
+
+def _has_completed_vcrelax_output(working_dir: str) -> bool:
+    """Return True if ``working_dir`` contains a converged QE ``vc-relax`` ``.pwo`` output."""
+    if not working_dir or not os.path.isdir(working_dir):
+        return False
+    for fname in os.listdir(working_dir):
+        if not fname.lower().endswith(".pwo"):
+            continue
+        fpath = os.path.join(working_dir, fname)
+        if not os.path.isfile(fpath):
+            continue
+        try:
+            with open(fpath, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        if "JOB DONE" in text and "Begin final coordinates" in text and "CELL_PARAMETERS" in text:
+            return True
+    return False
+
+
 def _validate_supervisor_action(
     output,
     working_dir: Optional[str] = None,
     seen_files: Optional[Set[str]] = None,
     allow_read_files: bool = True,
+    user_input: Optional[str] = None,
+    pending_jobs: Optional[List[str]] = None,
 ) -> None:
     """Validate a parsed flat :class:`Act` or :class:`FinalAct` decision.
 
     Checks required fields for ``"plan"``, ``"read_files"``, and ``"response"``.
-    When ``action_type == "response"`` and ``working_dir`` is provided, scans
-    ``response_text`` for artifact filenames (``.pwi``, ``.pwo``, ``.xyz``,
-    ``.traj``) and rejects both hallucinated non-existent files and uninspected
-    ``.pwi``/``.pwo`` files (requiring ``action_type="read_files"`` first).
-
-    Args:
-        output: Parsed :class:`Act` or :class:`FinalAct` instance.
-        working_dir (str | None): Active run directory checked for real files.
-        seen_files (set[str] | None): Filenames already inspected via ``read_files``.
-        allow_read_files (bool): Whether to enforce prior ``read_files`` inspection
-            (disabled once the turn's inspection budget is exhausted).
+    When ``action_type == "response"`` and ``working_dir`` is provided:
+    * Rejects finishing while ``ready_to_run_job_list`` still has unexecuted jobs.
+    * Rejects finishing a lattice-constant task without either
+      ``lattice_constant.json`` (from EOS ``calculate_lc``) or a completed
+      ``vc-relax`` output on disk.
+    * Scans ``response_text`` for artifact filenames (``.pwi``, ``.pwo``,
+      ``.xyz``, ``.traj``) and rejects both hallucinated non-existent files and
+      uninspected ``.pwi``/``.pwo`` files.
 
     Raises:
-        ValueError: On missing fields, hallucinated filenames, or uninspected files.
+        ValueError: On missing fields, pending unexecuted jobs, missing required
+            deliverables, hallucinated filenames, or uninspected files.
     """
     action_type = getattr(output, "action_type", None)
     if action_type == "plan":
@@ -307,7 +330,25 @@ def _validate_supervisor_action(
         response_text = (getattr(output, "response_text", "") or "").strip()
         if not response_text:
             raise ValueError("action_type='response' requires a non-empty 'response_text' string.")
+        if pending_jobs:
+            raise ValueError(
+                f"Grounding error: CANVAS 'ready_to_run_job_list' still contains unexecuted job(s) "
+                f"{list(pending_jobs)}. You CANNOT return action_type='response' before these jobs are "
+                "submitted and completed by HPC_Agent. Choose action_type='plan' and assign HPC_Agent "
+                "to submit and monitor them first."
+            )
         if working_dir and os.path.isdir(working_dir):
+            if user_input and _LATTICE_CONSTANT_TASK_RE.search(user_input):
+                lc_json_path = os.path.join(working_dir, "lattice_constant.json")
+                if not os.path.isfile(lc_json_path) and not _has_completed_vcrelax_output(working_dir):
+                    raise ValueError(
+                        "Grounding error: the user requested a DFT lattice constant calculation, "
+                        "but neither 'lattice_constant.json' (from the EOS pipeline: generate_eos_test -> "
+                        "HPC_Agent -> calculate_lc) nor any completed 'vc-relax' .pwo output exists in "
+                        "the working directory. Do NOT report the experimental/initial lattice constant "
+                        "or a fixed-cell scf/relax value. Choose action_type='plan' to run the EOS "
+                        "workflow (generate_eos_test -> HPC_Agent -> calculate_lc)."
+                    )
             mentioned = _ARTIFACT_FILENAME_RE.findall(response_text)
             missing = []
             uninspected = []
@@ -357,6 +398,8 @@ def _invoke_supervisor_with_retry(
     working_dir: Optional[str] = None,
     seen_files: Optional[Set[str]] = None,
     allow_read_files: bool = True,
+    user_input: Optional[str] = None,
+    pending_jobs: Optional[List[str]] = None,
 ):
     """Invoke ``active_chain`` with bounded retries on schema/grounding validation errors."""
     last_error = None
@@ -372,6 +415,8 @@ def _invoke_supervisor_with_retry(
                 working_dir=working_dir,
                 seen_files=seen_files,
                 allow_read_files=allow_read_files,
+                user_input=user_input,
+                pending_jobs=pending_jobs,
             )
             return output
         except (
@@ -462,6 +507,12 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             f.write("\n")
 
     canvas_state = CANVAS.snapshot()
+    pending_jobs = list(CANVAS.canvas.get("ready_to_run_job_list") or [])
+    if pending_jobs:
+        canvas_state += (
+            f"\n[ALERT: ready_to_run_job_list has {len(pending_jobs)} UNEXECUTED job(s): {pending_jobs}. "
+            "You MUST delegate to HPC_Agent to submit & monitor them before reading their outputs or finishing!]"
+        )
     working_dir_files = list_working_dir_files(var.my_WORKING_DIRECTORY)
     inspected_sections: List[str] = []
     seen_files = set()
@@ -513,6 +564,8 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             working_dir=var.my_WORKING_DIRECTORY,
             seen_files=seen_files,
             allow_read_files=not is_final_round,
+            user_input=state.get("input"),
+            pending_jobs=pending_jobs,
         )
 
         if output.action_type == "read_files":
@@ -544,13 +597,25 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             )
 
             for fname in req_files:
-                if fname in seen_files:
-                    inspected_sections.append(f"--- File: {fname} ---\n(already inspected above)")
+                resolved_fname = fname
+                if (
+                    fname.strip().lower().endswith(".pwo")
+                    and not fname.strip().lower().endswith(".pwi.pwo")
+                    and var.my_WORKING_DIRECTORY
+                    and not os.path.isfile(os.path.join(var.my_WORKING_DIRECTORY, fname))
+                ):
+                    alt_pwo = fname[:-4] + ".pwi.pwo"
+                    if os.path.isfile(os.path.join(var.my_WORKING_DIRECTORY, alt_pwo)):
+                        resolved_fname = alt_pwo
+
+                if resolved_fname in seen_files or fname in seen_files:
+                    inspected_sections.append(f"--- File: {resolved_fname} ---\n(already inspected above)")
                     continue
                 seen_files.add(fname)
-                if fname.strip().lower().endswith(".pwo"):
+                seen_files.add(resolved_fname)
+                if resolved_fname.strip().lower().endswith(".pwo"):
                     raw_content = read_working_file(
-                        fname,
+                        resolved_fname,
                         working_dir=var.my_WORKING_DIRECTORY,
                         max_chars=200000,
                     )
@@ -563,11 +628,11 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
                         )
                 else:
                     content = read_working_file(
-                        fname,
+                        resolved_fname,
                         working_dir=var.my_WORKING_DIRECTORY,
                         max_chars=per_item_budget,
                     )
-                section = f"--- File: {fname} ---\n{content}\n--- End File: {fname} ---"
+                section = f"--- File: {resolved_fname} ---\n{content}\n--- End File: {resolved_fname} ---"
                 inspected_sections.append(section)
                 if var.my_SAVE_DIALOGUE:
                     with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:

@@ -137,7 +137,7 @@ class Act(BaseModel):
     )
     reason: str = Field(
         default="",
-        description="Brief reason why files/CANVAS need inspection when action_type == 'read_files'; otherwise pass ''.",
+        description="Concise 1-sentence reason (max 25 words) why files/CANVAS need inspection when action_type == 'read_files'; otherwise pass ''.",
     )
     response_text: str = Field(
         default="",

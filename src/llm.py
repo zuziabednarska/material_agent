@@ -112,8 +112,16 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
         kwargs["base_url"] = base_url
     if timeout:
         kwargs["timeout"] = float(timeout)
+    extra_body: Dict[str, Any] = {}
     if max_tokens:
-        kwargs["max_tokens"] = int(max_tokens)
+        max_tokens_int = int(max_tokens)
+        kwargs["max_tokens"] = max_tokens_int
+        # Newer langchain-openai rewrites max_tokens -> max_completion_tokens on
+        # the wire, which Ollama's /v1/chat/completions currently ignores.
+        if provider == "ollama":
+            extra_body["max_tokens"] = max_tokens_int
     if reasoning_effort:
-        kwargs["extra_body"] = {"reasoning_effort": str(reasoning_effort).strip().lower()}
+        extra_body["reasoning_effort"] = str(reasoning_effort).strip().lower()
+    if extra_body:
+        kwargs["extra_body"] = extra_body
     return ChatOpenAI(**kwargs)

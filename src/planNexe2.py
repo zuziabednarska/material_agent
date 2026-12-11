@@ -638,16 +638,21 @@ def worker_agent_node(state, agent, name, past_steps_list):
 
     task = plan[0]
     future_steps = plan[1:]
-    old_tasks_string = (
-        "\n".join(f"{i+1}. {step.agent}: {step.step}" for i, step in enumerate(past_steps_list))
-        or "(none yet)"
+    old_tasks_string = _format_steps_for_prompt(
+        past_steps_list,
+        empty_label="(none yet)",
+        max_step_chars=MAX_PAST_STEP_CHARS,
     )
     future_steps_string = (
         "\n".join(f"- {step.agent}: {step.step}" for step in future_steps)
         or "(none — this is the final planned step)"
     )
+    canvas_snapshot = CANVAS.snapshot()
     task_formatted = f"""Completed steps so far:
 {old_tasks_string}
+
+Current CANVAS snapshot (read-only reference — use exact filenames and list indices shown here):
+{canvas_snapshot}
 
 YOUR SINGLE ASSIGNED STEP FOR THIS TURN:
 {task.step}
@@ -684,10 +689,17 @@ STRICT SCOPE RULE:
                 agent_response = next(iter(chunk.values()))
                 print_stream(agent_response, agent_name=name)
             break
-        except BadRequestError as exc:
+        except (
+            BadRequestError,
+            InternalServerError,
+            APITimeoutError,
+            APIConnectionError,
+            LengthFinishReasonError,
+        ) as exc:
+            err_preview = str(exc)[:260]
             retry_msg = (
                 f"[{name} tool-call attempt {attempt + 1}/{max_attempts}] "
-                f"API rejected tool call: {exc}"
+                f"API/tool-call error ({type(exc).__name__}): {err_preview}"
             )
             print(retry_msg)
             if var.my_SAVE_DIALOGUE and var.my_WORKING_DIRECTORY:
@@ -697,9 +709,9 @@ STRICT SCOPE RULE:
                 raise
             current_task_prompt = (
                 task_formatted
-                + "\n\n[Tool-Call Format Correction: Your previous tool call was rejected by the API "
-                f"with error: {exc}. Inspect CANVAS to check what is already saved, then retry the "
-                "tool call strictly matching the tool's parameter names, types, and required fields.]"
+                + f"\n\n[Tool-Call Format Correction: Your previous tool call failed ({type(exc).__name__}: {err_preview}). "
+                "Do NOT emit runaway/repetitive argument lists. Check exact filenames and valid list indices in the "
+                "CANVAS snapshot above (or via read_my_canvas), then retry with a concise, valid tool call.]"
             )
 
     if agent_response is None or "messages" not in agent_response or not agent_response["messages"]:

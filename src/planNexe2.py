@@ -439,10 +439,18 @@ def _invoke_supervisor_with_retry(
             if attempt >= MAX_SUPERVISOR_SCHEMA_RETRIES:
                 raise
             if isinstance(exc, LengthFinishReasonError):
+                pending_hint = (
+                    f" Note: ready_to_run_job_list still has unexecuted jobs {list(pending_jobs)} — "
+                    "the FIRST step must assign HPC_Agent to submit & monitor them."
+                    if pending_jobs
+                    else ""
+                )
                 correction = (
                     "\n\n[Format Correction: Your previous response hit the token length limit "
                     "before finishing valid JSON. Reply immediately with a VERY SHORT, non-repetitive "
                     "flat JSON object (keep `reason` under 15 words and each step concise). "
+                    "Do NOT drop required HPC_Agent execution steps before analysis."
+                    f"{pending_hint} "
                     "Include all required keys (using [] or '' for unused fields).]"
                 )
             else:
@@ -841,9 +849,11 @@ def create_planning_graph(config: dict) -> StateGraph:
 
         !!! To calculate adsorption energy, you need to run calculations with the SAME functional for: relaxed adsorbate, relaxed clean slab, and relaxed slab with adsorbate !!!
         !!! If you are going to use BEEF-vdW functional later you need to use BEEF-vdW functional for all earlier calculations !!!
+        !!! To calculate an equilibrium lattice constant for a crystal, ALWAYS use the full Equation-of-State (EOS) workflow: (a) create initial structure & find PBE pseudopotential, (b) generate a single-batch convergence test (covering e.g. kspacing=0.1,0.2,0.3 and ecutwfc=40,60,80,100,120 if unspecified) and run it via HPC_Agent, (c) select optimal kspacing and ecutwfc, (d) generate volume-scaled EOS inputs using `generate_eos_test` from the `.pwi` template with the optimal parameters, (e) submit and run ALL EOS jobs via HPC_Agent, (f) fit the EOS and compute the lattice constant with `calculate_lc`, and (g) inspect `lattice_constant.json` via `read_files` before returning `response`. NEVER use fixed-cell `calculation='relax'` to compute a lattice constant! !!!
         In the plan, you need to be clear what pseudopotential to use when finding pseudopotentials and what functional to use when generating the input files.
 
         On follow-up turns (when Past Steps is NOT empty), the previously assigned step has ALREADY been removed from Remaining Unexecuted Plan.
+        - If `ready_to_run_job_list` in `<CANVAS State>` is NON-EMPTY, you MUST assign `HPC_Agent` to submit and monitor those pending jobs BEFORE assigning `DFT_Agent` to read/analyze their outputs or returning `response`.
         - If Remaining Unexecuted Plan still has steps to do, review Past Steps, CANVAS State, and Working Directory Files, keep/update ONLY the remaining unexecuted steps (never re-add already completed steps unless they failed), and return `action_type="plan"`.
         - If Remaining Unexecuted Plan is empty and all requested files/results exist in Working Directory Files / CANVAS State, verify the generated file(s) with `action_type="read_files"` and then return `action_type="response"`.
         - If Remaining Unexecuted Plan is empty but required deliverables are still missing from Working Directory Files, return `action_type="plan"` with the missing step(s).

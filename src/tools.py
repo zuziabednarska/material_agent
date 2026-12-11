@@ -551,11 +551,18 @@ def write_QE_script_w_ASE(
     CANVAS.write(destiJobList, job_list, overwrite=True)
 
     kpts_str = "x".join(str(int(k)) for k in kpoints)
+    relax_note = ""
+    if str(calculation).strip().lower() == "relax" and ntyp == 1 and nat <= 4 and all(atoms.pbc):
+        relax_note = (
+            " [Physics note: calculation='relax' keeps CELL_PARAMETERS fixed and cannot change the "
+            "lattice constant of a bulk crystal; to compute an equilibrium lattice constant use "
+            "generate_eos_test + calculate_lc (or calculation='vc-relax').]"
+        )
     return (
         f"Quantum Espresso input script is written to {filename} "
         f"(calculation={calculation}, input_dft={input_dft}, ecutwfc={float(ecutwfc)} Ry, "
         f"ecutrho={float(ecutrho)} Ry, kspacing={kspacing}, kpoints={kpts_str}, "
-        f"nat={nat}, ntyp={ntyp}, ppfiles={list(pseudopotentials.values())})"
+        f"nat={nat}, ntyp={ntyp}, ppfiles={list(pseudopotentials.values())}){relax_note}"
     )
 
 

@@ -811,7 +811,9 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
     old_job_list = CANVAS.canvas.get('ready_to_run_job_list', []).copy()
     job_list = list(set(old_job_list + job_list))
     CANVAS.write('ready_to_run_job_list', job_list, overwrite=True)
-    CANVAS.write('jobs_K_and_ecut', job_list_dict)
+    merged_jobs_k_and_ecut = dict(CANVAS.canvas.get('jobs_K_and_ecut', {}))
+    merged_jobs_k_and_ecut.update(job_list_dict)
+    CANVAS.write('jobs_K_and_ecut', merged_jobs_k_and_ecut, overwrite=True)
     return "Job list is saved scucessfully. Please tell the supervisor in your response that convergence job has generated sucessfully, please continue to submit the jobs"
 
 
@@ -1084,16 +1086,23 @@ def get_kspacing_ecutwfc(jobFileIdx: Annotated[List[int], "indexs of files in th
     '''
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
 
-    assert isinstance(jobFileIdx, list), "jobFileIdx should be a list"
-    for i in jobFileIdx:
-        assert isinstance(i, int), "jobFileIdx should be a list of index of files of interest"
+    if not isinstance(jobFileIdx, list) or not jobFileIdx or not all(isinstance(i, int) for i in jobFileIdx):
+        return "Invalid jobFileIdx: must be a non-empty list of integer indices into finished_job_list."
 
     job_dict = CANVAS.canvas.get('jobs_K_and_ecut', {})
-    job_list = CANVAS.canvas.get('finished_job_list', []).copy()
-    job_list = np.array(job_list, dtype=str)[jobFileIdx]
-    print(f"actual job list: {job_list}")
-    assert len(job_list) > 0, "job list 0"
+    finished_jobs = CANVAS.canvas.get('finished_job_list', []).copy()
+    if not finished_jobs:
+        return "finished_job_list on CANVAS is empty. Run convergence test jobs first."
 
+    out_of_range = [i for i in jobFileIdx if i < -len(finished_jobs) or i >= len(finished_jobs)]
+    if out_of_range:
+        return (
+            f"Invalid jobFileIdx {out_of_range}: finished_job_list has {len(finished_jobs)} entries "
+            f"(valid indices 0..{len(finished_jobs) - 1}): {finished_jobs}"
+        )
+
+    job_list = [finished_jobs[i] for i in jobFileIdx]
+    print(f"actual job list: {job_list}")
     print(f"successfully read {len(job_list)} jobs, and {len(job_dict)} job_dict")
 
     kspacing = []
@@ -1101,22 +1110,37 @@ def get_kspacing_ecutwfc(jobFileIdx: Annotated[List[int], "indexs of files in th
     energy_list = []
     goodJob = []
     Natom = None
+    filename_re = re.compile(r"_k_(?P<k>[0-9]+(?:\.[0-9]+)?)_ecutwfc_(?P<ecut>[0-9]+(?:\.[0-9]+)?)")
     for job in job_list:
         print(f'reading {job}')
         try:
             atom = read(os.path.join(WORKING_DIRECTORY, job + '.pwo'))
+            energy = atom.get_potential_energy()
         except Exception:
             print(f"Job {job} is not finished or failed.")
             continue
-        energy = atom.get_potential_energy()
+
+        if job in job_dict and 'k' in job_dict[job] and 'ecutwfc' in job_dict[job]:
+            k_val = float(job_dict[job]['k'])
+            ecut_val = float(job_dict[job]['ecutwfc'])
+        else:
+            match = filename_re.search(job)
+            if not match:
+                print(f"Skipping {job}: missing from jobs_K_and_ecut and no _k_<val>_ecutwfc_<val> pattern in filename.")
+                continue
+            k_val = float(match.group('k'))
+            ecut_val = float(match.group('ecut'))
+
         energy_list.append(energy)
         Natom = atom.get_number_of_atoms()
-
-        kspacing.append(job_dict[job]['k'])
-        ecutwfc.append(job_dict[job]['ecutwfc'])
+        kspacing.append(k_val)
+        ecutwfc.append(int(ecut_val) if float(ecut_val).is_integer() else ecut_val)
         goodJob.append(job)
 
     print(f"successfully read {len(kspacing)} kspacing and {len(ecutwfc)} ecutwfc")
+
+    if not goodJob:
+        return "No converged convergence-test jobs with valid kspacing/ecutwfc metadata were found for the provided jobFileIdx."
 
     if len(set(kspacing)) == 1 and len(set(ecutwfc)) > 1:
         return "Only one kspacing is found, the rest of the jobs seems unfinished or not converged. DO NOT infer optimal parameters from converged jobs. Please regenerate the convergence test with finer kspacing. Also, adjust some other settings may help (regenerating template script is then needed). Remember, you NEED TO REDO the convergence test (tell the supervisor in your response that new convergence test need to be done and you've already generated the script)."

@@ -24,6 +24,8 @@ LLM_MAX_RETRIES: 2
 # - 'low' for gpt-oss:20b (prevents greedy temp=0.0 Harmony analysis loops; 'low'|'medium'|'high')
 LLM_REASONING_EFFORT: 'low'
 LLM_TIMEOUT: 120
+# Hard per-response token cap to prevent runaway repetition loops over HTTP/tunnels
+LLM_MAX_TOKENS: 2048
 
 # Prompt/task selector ('testMessage' runs the standard dry run without HPC/QE)
 TASK_NAME: 'testMessage'

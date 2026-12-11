@@ -48,6 +48,8 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
         * ``LLM_MAX_RETRIES`` (default ``8``) — HTTP retry resilience for
           transient ``429 RateLimitError`` windows on rate-limited APIs.
         * ``LLM_TIMEOUT`` — optional per-request timeout in seconds.
+        * ``LLM_MAX_TOKENS`` — optional per-response output token cap (prevents
+          runaway repetition loops over HTTP/tunnels).
         * ``LLM_REASONING_EFFORT`` — optional reasoning budget passed via
           ``extra_body={"reasoning_effort": ...}`` (e.g. ``"none"`` for Qwen3
           or ``"low"`` for ``gpt-oss:20b`` on Ollama at ``temperature=0.0``).
@@ -80,6 +82,7 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
     max_retries = int(config.get("LLM_MAX_RETRIES", 8))
     reasoning_effort = config.get("LLM_REASONING_EFFORT")
     timeout = config.get("LLM_TIMEOUT")
+    max_tokens = config.get("LLM_MAX_TOKENS")
 
     role_key = f"{role.upper()}_MODEL"
     model = config.get(role_key) or config.get("LLM_MODEL")
@@ -109,6 +112,8 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
         kwargs["base_url"] = base_url
     if timeout:
         kwargs["timeout"] = float(timeout)
+    if max_tokens:
+        kwargs["max_tokens"] = int(max_tokens)
     if reasoning_effort:
         kwargs["extra_body"] = {"reasoning_effort": str(reasoning_effort).strip().lower()}
     return ChatOpenAI(**kwargs)

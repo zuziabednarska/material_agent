@@ -112,19 +112,19 @@ def build_hpc_agent_prompt(config: Optional[Dict[str, Any]] = None) -> str:
 {qe_example}
             <Instructions>:
                 1. Always inspect and read the CANVAS first (`inspect_my_canvas`, `read_my_canvas`) to find the pending job list under `'ready_to_run_job_list'` (if empty, check `'scratch_job_list'`).
-                2. Use `read_job_input_file` to inspect each `.pwi` input file in the working directory and note `nat`, `calculation`, `cell_volume_A3`, and any `[RAM hint: ...]` line.
+                2. Use `read_job_input_file` to inspect each distinct `.pwi` system in the working directory and note `nat`, `calculation`, `cell_volume_A3`, and any `[RAM hint: ...]` line. For a homogeneous convergence/EOS sweep of the same system (identical prefix/atoms differing only in `k`/`ecutwfc`), reading one representative `.pwi` is sufficient so you stay concise and finish in one turn.
                 3. Choose `partition='{cfg['partition']}'`, `nnodes` (between 1 and {cfg['max_nodes']}), `ntasks` (positive integer NEVER exceeding {max_total_cores}), and `runtime` (positive integer in minutes, NEVER exceeding {cfg['max_runtime_minutes']}):
                    - Small `scf` bulk cells (`nat < 8` and `cell_volume_A3 < 1000`): `ntasks` matching `nat` (at least 2) and `runtime={cfg['default_runtime_minutes']}`.
                    - Large simulation cells (`cell_volume_A3 >= 1000`, e.g., isolated molecules in large vacuum boxes even when `nat` is small): allocate at least `ntasks={half_node_cores}` (up to `{cfg['max_cores_per_node']}`, NEVER 2 cores) so `--mem-per-cpu={cfg['mem_per_cpu_mb']}M` provides enough RAM for the FFT grid without OOM.
-                   - Slab/surface relaxations (`calculation='relax'` or `'vc-relax'` with `nat >= 8`): allocate a full node (`ntasks={cfg['max_cores_per_node']}`) and `runtime` between {relax_runtime_min} and {relax_runtime_max} minutes so multi-step BFGS optimization finishes without hitting wall-time.
+                   - Slabs/surfaces (`nat >= 8`): ALWAYS allocate a full node (`ntasks={cfg['max_cores_per_node']}`), using `runtime={cfg['default_runtime_minutes']}` for `calculation='scf'` convergence sweeps, and `runtime` between {relax_runtime_min} and {relax_runtime_max} minutes for `calculation='relax'` or `'vc-relax'` so multi-step BFGS optimization finishes without hitting wall-time.
                 4. Call `add_resource_suggestion` for each job with `outputFilename='<qeInputFileName>.pwo'` and a clean `submissionScript` following the example above (NO `#SBATCH` lines).
-                5. Once resource suggestions are saved for all jobs in the assigned step, call `submit_and_monitor_job(jobType='DFT')` (only if submitting jobs is part of your assigned step).
-                6. Once the assigned step is done, report a concise one-sentence summary starting with 'Intermediate Answer: ...' and stop immediately.
+                5. Once resource suggestions are saved for all jobs in the assigned step, IMMEDIATELY call `submit_and_monitor_job(jobType='DFT')` in the SAME turn whenever the assigned step asks to submit or run jobs — do NOT stop with "ready to submit".
+                6. Once the assigned step is done (including monitoring completion if submission was requested), report a concise one-sentence summary starting with 'Intermediate Answer: ...' and stop immediately.
             <Requirements>:
                 1. Follow ONLY the single assigned step strictly; do not perform deferred future steps.
                 2. If everything succeeded, respond concisely starting with 'Intermediate Answer: ...'.
                 3. If an error occurred, respond with 'Job failed: ' + exact error message. Do not say anything else.
-                4. Always save resource suggestions via `add_resource_suggestion` before calling `submit_and_monitor_job`.
+                4. Always save resource suggestions via `add_resource_suggestion` before calling `submit_and_monitor_job`, and when submitting is requested, complete both in the SAME turn (never overwrite previously sized resources with fewer cores without reading `.pwi`).
                 5. DO NOT conduct any physical inference or DFT post-processing on the results.
                 6. Do not give further suggestions on what to do next.
             """

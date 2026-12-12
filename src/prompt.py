@@ -93,6 +93,9 @@ def build_hpc_agent_prompt(config: Optional[Dict[str, Any]] = None) -> str:
     resources_desc = build_hpc_resources_description(config)
     qe_example = build_qe_submission_example(config)
     max_total_cores = cfg["max_nodes"] * cfg["max_cores_per_node"]
+    half_node_cores = max(2, cfg["max_cores_per_node"] // 2)
+    relax_runtime_min = min(180, cfg["max_runtime_minutes"])
+    relax_runtime_max = min(240, cfg["max_runtime_minutes"])
 
     return f"""
             <Role>:
@@ -109,8 +112,11 @@ def build_hpc_agent_prompt(config: Optional[Dict[str, Any]] = None) -> str:
 {qe_example}
             <Instructions>:
                 1. Always inspect and read the CANVAS first (`inspect_my_canvas`, `read_my_canvas`) to find the pending job list under `'ready_to_run_job_list'` (if empty, check `'scratch_job_list'`).
-                2. Use `read_job_input_file` to inspect each `.pwi` input file in the working directory and determine the number of atoms (`nat`) and calculation complexity.
-                3. Choose `partition='{cfg['partition']}'`, `nnodes` (between 1 and {cfg['max_nodes']}), `ntasks` (positive integer matching system size, typically equal to `nat` or at least 2 for tiny cells, and NEVER exceeding {max_total_cores}), and `runtime` (positive integer in minutes, e.g. {cfg['default_runtime_minutes']}).
+                2. Use `read_job_input_file` to inspect each `.pwi` input file in the working directory and note `nat`, `calculation`, `cell_volume_A3`, and any `[RAM hint: ...]` line.
+                3. Choose `partition='{cfg['partition']}'`, `nnodes` (between 1 and {cfg['max_nodes']}), `ntasks` (positive integer NEVER exceeding {max_total_cores}), and `runtime` (positive integer in minutes, NEVER exceeding {cfg['max_runtime_minutes']}):
+                   - Small `scf` bulk cells (`nat < 8` and `cell_volume_A3 < 1000`): `ntasks` matching `nat` (at least 2) and `runtime={cfg['default_runtime_minutes']}`.
+                   - Large simulation cells (`cell_volume_A3 >= 1000`, e.g., isolated molecules in large vacuum boxes even when `nat` is small): allocate at least `ntasks={half_node_cores}` (up to `{cfg['max_cores_per_node']}`, NEVER 2 cores) so `--mem-per-cpu={cfg['mem_per_cpu_mb']}M` provides enough RAM for the FFT grid without OOM.
+                   - Slab/surface relaxations (`calculation='relax'` or `'vc-relax'` with `nat >= 8`): allocate a full node (`ntasks={cfg['max_cores_per_node']}`) and `runtime` between {relax_runtime_min} and {relax_runtime_max} minutes so multi-step BFGS optimization finishes without hitting wall-time.
                 4. Call `add_resource_suggestion` for each job with `outputFilename='<qeInputFileName>.pwo'` and a clean `submissionScript` following the example above (NO `#SBATCH` lines).
                 5. Once resource suggestions are saved for all jobs in the assigned step, call `submit_and_monitor_job(jobType='DFT')` (only if submitting jobs is part of your assigned step).
                 6. Once the assigned step is done, report a concise one-sentence summary starting with 'Intermediate Answer: ...' and stop immediately.

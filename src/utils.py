@@ -446,6 +446,9 @@ def summarize_qe_pwo_text(text: str, max_chars: int = 1200) -> str:
     dft_xc = None
     final_energy_ry = None
     scf_conv_line = None
+    is_bfgs = False
+    bfgs_conv_line = None
+    bfgs_max_steps = False
     warnings: List[str] = []
     errors: List[str] = []
 
@@ -471,6 +474,12 @@ def summarize_qe_pwo_text(text: str, max_chars: int = 1200) -> str:
                 final_energy_ry = float(m.group(1))
         elif "convergence has been achieved" in low or "convergence not achieved" in low:
             scf_conv_line = s
+        elif "bfgs geometry optimization" in low:
+            is_bfgs = True
+        elif "bfgs converged" in low:
+            bfgs_conv_line = s
+        elif "maximum number of steps has been reached" in low:
+            bfgs_max_steps = True
         elif "error in routine" in low or ("from " in low and ": error #" in low):
             block = [s]
             for j in range(i + 1, min(len(lines), i + 3)):
@@ -484,13 +493,26 @@ def summarize_qe_pwo_text(text: str, max_chars: int = 1200) -> str:
             warnings.append(s)
         i += 1
 
-    status = "CONVERGED (JOB DONE)" if (job_done and final_energy_ry is not None and not errors) else (
-        "FAILED" if errors else ("FINISHED (no converged energy)" if job_done else "INCOMPLETE / FAILED")
-    )
+    if errors:
+        status = "FAILED"
+    elif is_bfgs and not bfgs_conv_line:
+        status = "BFGS NOT CONVERGED (JOB DONE)" if job_done else "BFGS NOT CONVERGED / INCOMPLETE"
+    elif job_done and final_energy_ry is not None:
+        status = "CONVERGED (JOB DONE)"
+    elif job_done:
+        status = "FINISHED (no converged energy)"
+    else:
+        status = "INCOMPLETE / FAILED"
+
     summary_lines.append(f"Status: {status}")
     if final_energy_ry is not None:
         energy_ev = final_energy_ry * _RY_TO_EV
         summary_lines.append(f"Total energy: {final_energy_ry:.8f} Ry ({energy_ev:.6f} eV)")
+    if bfgs_conv_line:
+        summary_lines.append(f"BFGS: {bfgs_conv_line}")
+    elif is_bfgs:
+        reason = " (maximum number of steps reached)" if bfgs_max_steps else ""
+        summary_lines.append(f"BFGS: NOT CONVERGED{reason}")
     if scf_conv_line:
         summary_lines.append(f"SCF: {scf_conv_line}")
     for meta in (ecutwfc, ecutrho, nkpts, nat, ntyp, dft_xc):

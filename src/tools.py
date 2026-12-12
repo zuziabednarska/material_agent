@@ -1626,7 +1626,40 @@ def read_job_input_file(
             atoms = read(full_path, format="espresso-in")
             nat = len(atoms)
             ntyp = len(set(atoms.get_chemical_symbols()))
-            summary_prefix = f"[Parsed QE summary: formula={atoms.get_chemical_formula()}, nat={nat}, ntyp={ntyp}]\n"
+            vol = float(atoms.get_volume())
+            calc_match = re.search(
+                r"\bcalculation\s*=\s*['\"]?([a-zA-Z0-9_-]+)['\"]?",
+                content,
+                flags=re.IGNORECASE,
+            )
+            calc_type = calc_match.group(1).lower() if calc_match else "scf"
+            ecutwfc_match = re.search(
+                r"\becutwfc\s*=\s*([0-9]+(?:\.[0-9]*)?)",
+                content,
+                flags=re.IGNORECASE,
+            )
+            ecutrho_match = re.search(
+                r"\becutrho\s*=\s*([0-9]+(?:\.[0-9]*)?)",
+                content,
+                flags=re.IGNORECASE,
+            )
+            parts = [
+                f"formula={atoms.get_chemical_formula()}",
+                f"nat={nat}",
+                f"ntyp={ntyp}",
+                f"calculation={calc_type}",
+                f"cell_volume_A3={vol:.1f}",
+            ]
+            if ecutwfc_match:
+                parts.append(f"ecutwfc={ecutwfc_match.group(1)}")
+            if ecutrho_match:
+                parts.append(f"ecutrho={ecutrho_match.group(1)}")
+            summary_prefix = f"[Parsed QE summary: {', '.join(parts)}]\n"
+            if vol >= 1000.0:
+                summary_prefix += (
+                    f"[RAM hint: large cell volume ({vol:.1f} A^3) needs significant FFT-grid memory; "
+                    "allocate at least half-node to full-node cores rather than 2 cores so per-CPU memory suffices.]\n"
+                )
         except Exception:
             summary_prefix = ""
 

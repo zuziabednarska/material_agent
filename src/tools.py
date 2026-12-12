@@ -201,57 +201,112 @@ def generate_myAdsorbate(symbols: Annotated[str, "Element symbols of the adsorba
                          AdsorbateFileName: Annotated[str, "Name (not a path) of the adsorbate file to be saved in traj format"]
                          ):
     """Generate an adsorbate structure and save it."""
-    assert AdsorbateFileName.endswith('.traj'), "AdsorbateFileName should end with .traj"
-    assert '/' not in AdsorbateFileName, "AdsorbateFileName should not contain '/'"
+    clean_name = (AdsorbateFileName or "").strip()
+    if not clean_name or '/' in clean_name or '\\' in clean_name:
+        return "Invalid AdsorbateFileName: must be a plain filename without '/' (e.g., 'CO.traj')."
+    if not clean_name.endswith('.traj'):
+        return f"Invalid AdsorbateFileName '{clean_name}': filename must end with '.traj' (e.g., 'CO.traj')."
+    if not (symbols or "").strip():
+        return "Invalid symbols: must be a non-empty element formula string (e.g., 'CO')."
+    if not isinstance(positions, list) or not positions:
+        return "Invalid positions: must be a non-empty list of [x, y, z] coordinates."
 
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
 
     os.makedirs(os.path.join(WORKING_DIRECTORY, "adsorbates"), exist_ok=True)
-    tmpAtoms = Atoms(symbols=symbols, positions=positions)
+    try:
+        tmpAtoms = Atoms(symbols=symbols.strip(), positions=positions)
+    except Exception as exc:
+        return f"Failed to build adsorbate '{symbols}' with positions={positions}: {exc}"
     tmpAtoms.center(vacuum=10.0)
-    write(os.path.join(WORKING_DIRECTORY, "adsorbates", f"{AdsorbateFileName}"), tmpAtoms)
-    return f"Adsorbate saved under working directory at adsorbates/{AdsorbateFileName}"
+    out_path = os.path.join(WORKING_DIRECTORY, "adsorbates", clean_name)
+    write(out_path, tmpAtoms)
+    rela_path = f"adsorbates/{clean_name}"
+    stem = _sanitize_qe_job_stem(clean_name)
+    CANVAS.write(f"adsorbate_{stem}", rela_path, overwrite=True)
+    return f"Adsorbate saved under working directory at {rela_path} (nat={len(tmpAtoms)}, recorded on CANVAS under 'adsorbate_{stem}')"
 
 
 @tool
 def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure"],
                     adsorbatePath: Annotated[str, "Path to the adsorbate structure"],
                     mySites: Annotated[List[List[float]], "List of adsorption sites you want to put adsorbates on, e.g. [[x1, y1], [x2, y2], ...]"],
-                    rotations: Annotated[List[Tuple[float, str]], "List of rotations for the ith adsorbates, e.g. [[90.0, 'x'], [180.0, 'y'], ...]"],
-                    surfaceWithAdsorbateFileName: Annotated[str, "Name (not a path) of the surface adsorbated with adsorbate to be saved in traj format"]
+                    rotations: Annotated[List[List[Any]], "List of [angle_deg, axis] rotations for each adsorbate, e.g. [[0.0, 'x']] or [[90.0, 'x'], [180.0, 'y']]. Leave empty [] for no rotation (0.0 deg around 'x')."] = [],
+                    surfaceWithAdsorbateFileName: Annotated[str, "Name (not a path) of the surface adsorbated with adsorbate to be saved in traj format"] = "surface_with_adsorbate.traj",
                     ):
     """
     Add adsorbate to the surface structure and save it.
     The third argument must be a list in the form of [[x1, y1], [x2, y2], ...], where x and y are the coordinates of the adsorption sites.
-    The forth argument must be a list of tuple in the form of [[float(angle), str(axis)], ...], where the first element is the rotation angle and the second element is the axis of rotation.
+    The forth argument is a list of [angle_deg, axis] pairs (e.g. [[0.0, 'x']]), or empty [] for no rotation.
     """
-    assert surfaceWithAdsorbateFileName.endswith('.traj'), "surfaceWithAdsorbateFileName should end with .traj"
-    assert '/' not in surfaceWithAdsorbateFileName, "surfaceWithAdsorbateFileName should not contain '/'"
+    clean_out = (surfaceWithAdsorbateFileName or "").strip()
+    if not clean_out or '/' in clean_out or '\\' in clean_out:
+        return "Invalid surfaceWithAdsorbateFileName: must be a plain filename without '/' (e.g., 'Pt111_CO_fcc.traj')."
+    if not clean_out.endswith('.traj'):
+        return f"Invalid surfaceWithAdsorbateFileName '{clean_out}': filename must end with '.traj' (e.g., 'Pt111_CO_fcc.traj')."
+
+    if not isinstance(mySites, list) or not mySites:
+        return "Invalid mySites: must be a non-empty list of [x, y] site coordinates (e.g., [[1.386, 0.800]])."
+    parsed_sites: List[Tuple[float, float]] = []
+    for idx, site in enumerate(mySites):
+        if not isinstance(site, (list, tuple)) or len(site) < 2:
+            return f"Invalid mySites[{idx}]={site}: expected a 2-element [x, y] coordinate pair."
+        try:
+            parsed_sites.append((float(site[0]), float(site[1])))
+        except (TypeError, ValueError):
+            return f"Invalid mySites[{idx}]={site}: x and y coordinates must be numeric."
+
+    if not rotations:
+        parsed_rotations: List[Tuple[float, str]] = [(0.0, "x")] * len(parsed_sites)
+    else:
+        if not isinstance(rotations, list) or len(rotations) != len(parsed_sites):
+            return (
+                f"Invalid rotations: expected either [] (default no rotation) or a list of length "
+                f"{len(parsed_sites)} matching mySites, got {rotations}."
+            )
+        parsed_rotations = []
+        for idx, rot in enumerate(rotations):
+            if not isinstance(rot, (list, tuple)) or len(rot) != 2:
+                return f"Invalid rotations[{idx}]={rot}: expected [angle_deg, axis] such as [0.0, 'x']."
+            try:
+                angle = float(rot[0])
+            except (TypeError, ValueError):
+                return f"Invalid rotations[{idx}]={rot}: rotation angle must be numeric."
+            axis = str(rot[1]).strip().lower()
+            if axis not in {"x", "y", "z"}:
+                return f"Invalid rotations[{idx}]={rot}: rotation axis must be one of 'x', 'y', or 'z'."
+            parsed_rotations.append((angle, axis))
 
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
-
     DirOfInterests = WORKING_DIRECTORY.split('/')[-1]
 
+    def _resolve_traj(raw_path: str) -> str:
+        p = (raw_path or "").strip()
+        if p and not os.path.exists(p) and not os.path.exists(os.path.join(WORKING_DIRECTORY, p)):
+            cval = CANVAS.canvas.get(p)
+            if isinstance(cval, str) and cval.strip():
+                p = cval.strip()
+        if not p.startswith(DirOfInterests) and not p.startswith(f'./{DirOfInterests}') and not os.path.isabs(p):
+            p = os.path.join(WORKING_DIRECTORY, p)
+        return p
+
+    resolved_surface = _resolve_traj(mySurfacePath)
     try:
-        if not mySurfacePath.startswith(DirOfInterests) and not mySurfacePath.startswith(f'./{DirOfInterests}') and not mySurfacePath.startswith('/nfs'):
-            mySurfacePath = os.path.join(WORKING_DIRECTORY, mySurfacePath)
-        mySurface = read(mySurfacePath)
+        mySurface = read(resolved_surface)
     except Exception:
-        return f"Invalid input atoms directory: {mySurfacePath}. make sure to supply either absolute path, or relative path starting with './{DirOfInterests}'. Please check the path in canvas and try again."
+        return f"Invalid input atoms directory: {mySurfacePath}. Make sure to supply a valid surface path inside '{DirOfInterests}'. Please check CANVAS and try again."
 
+    resolved_adsorbate = _resolve_traj(adsorbatePath)
     try:
-        if not adsorbatePath.startswith(DirOfInterests) and not adsorbatePath.startswith(f'./{DirOfInterests}') and not adsorbatePath.startswith('/nfs'):
-            adsorbatePath = os.path.join(WORKING_DIRECTORY, adsorbatePath)
-        myAdsorbate = read(adsorbatePath)
+        myAdsorbate = read(resolved_adsorbate)
     except Exception:
-        return f"Invalid input atoms directory: {adsorbatePath}. make sure to supply either absolute path, or relative path starting with './{DirOfInterests}'. Please check the path in canvas and try again."
+        return f"Invalid input atoms directory: {adsorbatePath}. Make sure to supply a valid adsorbate path inside '{DirOfInterests}'. Please check CANVAS and try again."
 
-    myAdsorbate = read(adsorbatePath)
-
-    for oneSites, oneRotation in zip(mySites, rotations):
+    initial_nat = len(mySurface)
+    for oneSites, oneRotation in zip(parsed_sites, parsed_rotations):
         print(oneSites, oneRotation)
         _myAdsorbate = myAdsorbate.copy()
-        _myAdsorbate.rotate(float(oneRotation[0]), oneRotation[1], center="COP")
+        _myAdsorbate.rotate(oneRotation[0], oneRotation[1], center="COP")
 
         # get the index of the atom with the lowest z-coordinate
         lowestAtomIndex = _myAdsorbate.positions[:, 2].argmin()
@@ -259,13 +314,19 @@ def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure
         myHeight = get_adsorbate_height_estimate(mySurface, _myAdsorbate, (oneSites[0], oneSites[1]), anchor_atom_index=lowestAtomIndex)
         add_adsorbate(mySurface, _myAdsorbate, height=myHeight, position=(oneSites[0], oneSites[1]), mol_index=lowestAtomIndex)
 
-    parentPath = os.path.dirname(mySurfacePath)
+    parentPath = os.path.dirname(resolved_surface)
 
-    absPath = os.path.join(parentPath, surfaceWithAdsorbateFileName)
+    absPath = os.path.join(parentPath, clean_out)
     write(absPath, mySurface)
 
     relaPath = absPath.split(f'{DirOfInterests}/')[-1]
-    return f"Surface with adsorbate saved at {relaPath}"
+    stem = _sanitize_qe_job_stem(clean_out)
+    CANVAS.write(f"surface_with_adsorbate_{stem}", relaPath, overwrite=True)
+    return (
+        f"Surface with adsorbate saved at {relaPath} "
+        f"(nat={len(mySurface)}, added {len(mySurface) - initial_nat} adsorbate atoms; "
+        f"recorded on CANVAS under 'surface_with_adsorbate_{stem}')"
+    )
 
 
 def _sanitize_qe_job_stem(filename: str) -> str:

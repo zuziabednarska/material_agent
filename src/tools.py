@@ -1229,15 +1229,80 @@ def get_kspacing_ecutwfc(jobFileIdx: Annotated[List[int], "indexs of files in th
 
     print("saved the chosen kspacing and ecutwfc")
 
-    if finnerEcut and ecutwfc_chosen < 120 and finnerKspacing and k_chosen > 0.1:
+    k_val_chosen = float(k_chosen)
+    ecut_val_chosen = int(ecutwfc_chosen) if float(ecutwfc_chosen).is_integer() else float(ecutwfc_chosen)
+    nat_val = int(Natom)
+    threshold_val = float(threshold)
+
+    def _sweep_records(df: pd.DataFrame) -> list:
+        records = []
+        for _, row in df.iterrows():
+            ecut_r = float(row['ecutwfc'])
+            records.append({
+                'job': str(row['job']),
+                'kspacing': float(row['kspacing']),
+                'ecutwfc': int(ecut_r) if ecut_r.is_integer() else ecut_r,
+                'energy_eV': round(float(row['energy']), 6),
+                'error_meV_per_atom': round(float(row['error']), 4),
+                'acceptable': bool(row['Acceptable']),
+            })
+        return records
+
+    # In select_k_ecut, df_kspacing holds the fixed-min_kspacing sweep (varying ecutwfc)
+    # and df_ecutwfc holds the fixed-max_ecutwfc sweep (varying kspacing).
+    ecutwfc_sweep = _sweep_records(df_kspacing)
+    kspacing_sweep = _sweep_records(df_ecutwfc)
+
+    summary = {
+        'threshold_meV_per_atom': threshold_val,
+        'nat': nat_val,
+        'optimal_kspacing': k_val_chosen,
+        'optimal_ecutwfc': ecut_val_chosen,
+        'finner_ecut': bool(finnerEcut),
+        'finner_kspacing': bool(finnerKspacing),
+        'ecutwfc_sweep': ecutwfc_sweep,
+        'kspacing_sweep': kspacing_sweep,
+    }
+    summary_path = os.path.join(WORKING_DIRECTORY, 'convergence_summary.json')
+    with open(summary_path, 'w', encoding='utf-8') as fh:
+        json.dump(summary, fh, indent=2)
+
+    CANVAS.write(
+        'optimal_convergence_params',
+        {
+            'kspacing': k_val_chosen,
+            'ecutwfc': ecut_val_chosen,
+            'threshold_meV_per_atom': threshold_val,
+            'nat': nat_val,
+            'summary_file': 'convergence_summary.json',
+        },
+        overwrite=True,
+    )
+
+    if finnerEcut and ecut_val_chosen < 120 and finnerKspacing and k_val_chosen > 0.1:
         ans = "Only the calculation with the finest settings is finished. Please regenerate the convergence test with finner ecutwfc and finner kspacing. Do not infer converged settings yourself!"
-    elif finnerEcut and ecutwfc_chosen < 120:
+    elif finnerEcut and ecut_val_chosen < 120:
         ans = "Only calculations with the finest ecutwfc is finished. Please regenerate the convergence test with finner ecutwfc. Do not infer converged settings yourself!"
-    elif finnerKspacing and k_chosen > 0.1:
+    elif finnerKspacing and k_val_chosen > 0.1:
         ans = "Only the calculation with the finest kspacing is finished. Please regenerate the convergence test with finner kspacing. Do not infer converged settings yourself!"
     else:
-        ans = f"Please use kspacing {k_chosen} and ecutwfc {ecutwfc_chosen} for the production calculation"
-    return ans
+        ans = f"Please use kspacing {k_val_chosen} and ecutwfc {ecut_val_chosen} for the production calculation"
+
+    ecut_summary_str = ", ".join(
+        f"ecut={r['ecutwfc']} Ry: {r['error_meV_per_atom']:.3f} meV/atom"
+        for r in ecutwfc_sweep
+    )
+    k_summary_str = ", ".join(
+        f"k={r['kspacing']}: {r['error_meV_per_atom']:.3f} meV/atom"
+        for r in kspacing_sweep
+    )
+    detail = (
+        f" (threshold={threshold_val:g} meV/atom, nat={nat_val}; "
+        f"ecutwfc sweep at k={ecutwfc_sweep[0]['kspacing']:g}: [{ecut_summary_str}]; "
+        f"kspacing sweep at ecut={kspacing_sweep[0]['ecutwfc']} Ry: [{k_summary_str}]; "
+        f"saved convergence_test.csv and convergence_summary.json)"
+    )
+    return ans + detail
 
 
 @tool

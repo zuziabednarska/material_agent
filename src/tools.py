@@ -369,6 +369,49 @@ def _rewrite_qe_control_isolation(
     return updated
 
 
+def _compute_kpoints_from_kspacing(
+    atoms: Atoms,
+    kspacing: float,
+    vacuum_gap_angstrom: float = 7.0,
+) -> List[int]:
+    """Compute an odd Monkhorst-Pack k-point grid from ``kspacing``, forcing ``k=1`` along vacuum/non-periodic axes."""
+    cell = np.asarray(atoms.cell, dtype=float)
+    vol = abs(float(np.linalg.det(cell))) if cell.shape == (3, 3) else 0.0
+    pbc = atoms.get_pbc()
+    scaled = atoms.get_scaled_positions() % 1.0 if len(atoms) > 0 else np.zeros((0, 3))
+
+    kpoints: List[int] = []
+    for axis in range(3):
+        vec_len = float(np.linalg.norm(cell[axis]))
+        if vec_len <= 1e-8 or not bool(pbc[axis]):
+            kpoints.append(1)
+            continue
+
+        # Detect slab/molecule vacuum along a periodic axis via the largest
+        # perpendicular interplanar gap between atomic fractional coordinates.
+        is_vacuum_axis = False
+        if len(scaled) > 0:
+            coords = np.sort(scaled[:, axis])
+            diffs = np.diff(coords)
+            wrap_diff = float(1.0 - coords[-1] + coords[0])
+            max_frac_gap = max(float(np.max(diffs)) if len(diffs) > 0 else 0.0, wrap_diff)
+            cross_norm = float(np.linalg.norm(np.cross(cell[(axis + 1) % 3], cell[(axis + 2) % 3])))
+            perp_height = (vol / cross_norm) if (vol > 1e-8 and cross_norm > 1e-8) else vec_len
+            if max_frac_gap * perp_height >= vacuum_gap_angstrom:
+                is_vacuum_axis = True
+
+        if is_vacuum_axis:
+            kpoints.append(1)
+            continue
+
+        k = int(2 * ((int(np.ceil(2 * np.pi / vec_len / float(kspacing)))) // 2 + 1))
+        if k % 2 == 0:
+            k = k - 1 if k > 1 else k + 1
+        kpoints.append(max(1, k))
+
+    return kpoints
+
+
 @tool
 def write_QE_script_w_ASE(
     listofElements: Annotated[List[str], "List of distinct element symbols in the unit cell"],
@@ -520,17 +563,7 @@ def write_QE_script_w_ASE(
     outdir_rel = f"./out/{job_stem}"
     os.makedirs(os.path.join(WORKING_DIRECTORY, "out", job_stem), exist_ok=True)
 
-    kpoints = [
-        2 * ((np.ceil(2 * np.pi / np.linalg.norm(ii) / kspacing).astype(int)) // 2 + 1) for ii in atoms.cell
-    ]
-
-    # Check if kpoints is even
-    for i in range(len(kpoints)):
-        if kpoints[i] % 2 == 0:
-            if kpoints[i] > 1:
-                kpoints[i] -= 1
-            else:
-                kpoints[i] += 1
+    kpoints = _compute_kpoints_from_kspacing(atoms, kspacing)
 
     # Write the input script
     write(filenameWDir,
@@ -770,7 +803,6 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
         _extract_pp_names_from_pwi_lines(template_lines), resolved_pseudo_dir
     )
 
-    cell = atom.cell
     ecutwfc_max = max(ecutwfc)
     kspacing_min = min(kspacing)
     tmpName = os.path.splitext(input_file_name)[0].split('_k_')[0]
@@ -779,16 +811,7 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
 
     # Generate the input script for highest ecutwfc different kspacing
     for k in kspacing:
-        kpoints = [
-            2 * ((np.ceil(2 * np.pi / np.linalg.norm(ii) / k).astype(int)) // 2 + 1) for ii in cell
-        ]
-
-        for i in range(len(kpoints)):
-            if kpoints[i] % 2 == 0:
-                if kpoints[i] > 1:
-                    kpoints[i] -= 1
-                else:
-                    kpoints[i] += 1
+        kpoints = _compute_kpoints_from_kspacing(atom, k)
 
         new_file_name = f'{tmpName}_k_{k}_ecutwfc_{ecutwfc_max}.pwi'
         lines = list(template_lines)
@@ -815,17 +838,9 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
             f.writelines(lines)
 
     # Generate the input script for finest kspacing different ecutwfc
+    kpoints_finest = _compute_kpoints_from_kspacing(atom, kspacing_min)
     for e in ecutwfc:
-        kpoints = [
-            2 * ((np.ceil(2 * np.pi / np.linalg.norm(ii) / kspacing_min).astype(int)) // 2 + 1) for ii in cell
-        ]
-
-        for i in range(len(kpoints)):
-            if kpoints[i] % 2 == 0:
-                if kpoints[i] > 1:
-                    kpoints[i] -= 1
-                else:
-                    kpoints[i] += 1
+        kpoints = kpoints_finest
 
         new_file_name = f'{tmpName}_k_{kspacing_min}_ecutwfc_{e}.pwi'
         lines = list(template_lines)

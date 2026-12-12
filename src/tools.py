@@ -33,9 +33,9 @@ Local hardening applied for small open-weight LLMs & real SSSP libraries:
     * ``write_QE_script_w_ASE`` uses sensible defaults (4 required args), auto-derives
       ``nat``/``ntyp``/``ecutrho``, enforces ``ibrav=0``, and writes an absolute ``pseudo_dir``.
 
-Known upstream limitations tracked during the ICM audit:
-    * ``generateSurface_and_getPossibleSite`` hardcodes ``a_dict = {'Pt': 3.92}``
-      and ``supercell_dim[-1] = 6``.
+    * ``generateSurface_and_getPossibleSite`` respects caller-supplied
+      ``a_dict`` and ``supercell_dim`` (removing the legacy ``Pt: 3.92`` /
+      ``supercell_dim[-1] = 6`` hardcodes) and clamps ``n_fixed_layers``.
 """
 
 import contextlib
@@ -137,15 +137,31 @@ def generateSurface_and_getPossibleSite(species: Annotated[str, "Element symbol"
                                         n_fixed_layers: Annotated[int, "typically 3. Number of fixed layers in the slab"] = 3
                                         ):
     """Generate a surface structure and get the available adsorption sites."""
-    a_dict = {'Pt': 3.92}
-    supercell_dim[-1] = 6
+    if not isinstance(supercell_dim, (list, tuple)) or len(supercell_dim) != 3:
+        return f"Invalid supercell_dim={supercell_dim}: expected a 3-element list [nx, ny, nz] of positive integers."
+    try:
+        effective_dim = [int(d) for d in supercell_dim]
+    except (TypeError, ValueError):
+        return f"Invalid supercell_dim={supercell_dim}: all entries must be integers."
+    if any(d < 1 for d in effective_dim):
+        return f"Invalid supercell_dim={effective_dim}: all dimensions must be >= 1."
+
+    effective_a_dict = dict(a_dict) if isinstance(a_dict, dict) else {}
+    if species not in effective_a_dict:
+        if species == "Pt":
+            effective_a_dict["Pt"] = 3.92
+        else:
+            return f"Invalid a_dict={a_dict}: missing lattice parameter for species '{species}'."
+
+    effective_fixed_layers = max(0, min(int(n_fixed_layers), max(0, effective_dim[-1] - 1)))
+
     surface_dict = generate_surface_structures(
         species_list=[species],
         crystal_structures={species: crystal_structures},
-        a_dict=a_dict,
+        a_dict=effective_a_dict,
         facets={species: [facets]},
-        supercell_dim=supercell_dim,
-        n_fixed_layers=n_fixed_layers,
+        supercell_dim=effective_dim,
+        n_fixed_layers=effective_fixed_layers,
         dirs_exist_ok=True,
         write_to_disk=True,
         write_location=var.my_WORKING_DIRECTORY,
@@ -158,7 +174,7 @@ def generateSurface_and_getPossibleSite(species: Annotated[str, "Element symbol"
     mySites = mySurface.info['adsorbate_info']['sites']
 
     func = eval(f"ase.build.{crystal_structures}{facets}")
-    tmpAtom = func(species, size=(1, 1, 1), a=a_dict[species])
+    tmpAtom = func(species, size=(1, 1, 1), a=effective_a_dict[species])
     for site in mySites.keys():
         mySites[site] = np.sum(tmpAtom.cell * [mySites[site][0], mySites[site][1], 0], axis=0)[:2]
 
@@ -172,7 +188,11 @@ def generateSurface_and_getPossibleSite(species: Annotated[str, "Element symbol"
 
     absPath = surface_dict[species][f'{crystal_structures}{facets}']['traj_file_path']
     relaPath = absPath.split(f'{DirOfInterests}/')[-1]
-    return f"the surface generated is saved at {relaPath}, available adsorbate sites are: {mySites_str}"
+    return (
+        f"the surface generated is saved at {relaPath} "
+        f"(supercell_dim={effective_dim}, nat={len(mySurface)}, n_fixed_layers={effective_fixed_layers}), "
+        f"available adsorbate sites are: {mySites_str}"
+    )
 
 
 @tool

@@ -275,7 +275,17 @@ def _format_steps_for_prompt(
     return "\n".join(rendered)
 
 
-_LATTICE_CONSTANT_TASK_RE = re.compile(r"\blatti[ce]*\s+constant\b", re.IGNORECASE)
+_LATTICE_CONSTANT_TASK_RE = re.compile(
+    r"\b(?:calculate|compute|find|determine|obtain|predict|optimize|optimise|equilibrium)\b"
+    r"[^.\n]{0,60}\blatti[ce]*\s+constant\b"
+    r"|\blatti[ce]*\s+constant\b[^.\n]{0,40}\b(?:calculation|via\s+dft|through\s+dft|with\s+dft)\b",
+    re.IGNORECASE,
+)
+_OPTIMAL_CONVERGENCE_TASK_RE = re.compile(
+    r"\b(?:optimal|appropriate|converged|best)\b[^.\n]{0,80}\b(?:kspacing|k-?points?|ecutwfc)\b"
+    r"|\b(?:kspacing|ecutwfc)\b[^.\n]{0,60}\b(?:optimal|appropriate|converged)\b",
+    re.IGNORECASE,
+)
 
 
 def _has_completed_vcrelax_output(working_dir: str) -> bool:
@@ -314,6 +324,8 @@ def _validate_supervisor_action(
     * Rejects finishing a lattice-constant task without either
       ``lattice_constant.json`` (from EOS ``calculate_lc``) or a completed
       ``vc-relax`` output on disk.
+    * Rejects finishing an optimal convergence-parameter selection task without
+      ``convergence_test.csv`` (from ``get_kspacing_ecutwfc``) on disk.
     * Scans ``response_text`` for artifact filenames (``.pwi``, ``.pwo``,
       ``.xyz``, ``.traj``) and rejects both hallucinated non-existent files and
       uninspected ``.pwi``/``.pwo`` files.
@@ -348,6 +360,17 @@ def _validate_supervisor_action(
                         "the working directory. Do NOT report the experimental/initial lattice constant "
                         "or a fixed-cell scf/relax value. Choose action_type='plan' to run the EOS "
                         "workflow (generate_eos_test -> HPC_Agent -> calculate_lc)."
+                    )
+            if user_input and _OPTIMAL_CONVERGENCE_TASK_RE.search(user_input):
+                conv_csv_path = os.path.join(working_dir, "convergence_test.csv")
+                if not os.path.isfile(conv_csv_path):
+                    raise ValueError(
+                        "Grounding error: the user requested selecting optimal kspacing and ecutwfc from "
+                        "a convergence test, but 'convergence_test.csv' (produced by DFT_Agent's "
+                        "get_kspacing_ecutwfc tool) does not exist in the working directory. Do NOT "
+                        "convert Ry to eV/meV or choose optimal convergence parameters manually from raw "
+                        ".pwo files. Choose action_type='plan' and assign DFT_Agent to run "
+                        "get_kspacing_ecutwfc on all finished convergence job indices first."
                     )
             mentioned = _ARTIFACT_FILENAME_RE.findall(response_text)
             missing = []
@@ -851,6 +874,7 @@ def create_planning_graph(config: dict) -> StateGraph:
         !!! To calculate adsorption energy, you need to run calculations with the SAME functional for: relaxed adsorbate, relaxed clean slab, and relaxed slab with adsorbate !!!
         !!! If you are going to use BEEF-vdW functional later you need to use BEEF-vdW functional for all earlier calculations !!!
         !!! To calculate an equilibrium lattice constant for a crystal, ALWAYS use the full Equation-of-State (EOS) workflow: (a) create initial structure & find PBE pseudopotential, (b) generate a single-batch convergence test (covering e.g. kspacing=0.1,0.2,0.3 and ecutwfc=40,60,80,100,120 if unspecified) and run it via HPC_Agent, (c) select optimal kspacing and ecutwfc, (d) generate volume-scaled EOS inputs using `generate_eos_test` from the `.pwi` template with the optimal parameters, (e) submit and run ALL EOS jobs via HPC_Agent, (f) fit the EOS and compute the lattice constant with `calculate_lc`, and (g) inspect `lattice_constant.json` via `read_files` before returning `response`. NEVER use fixed-cell `calculation='relax'` to compute a lattice constant! !!!
+        !!! When a task asks for optimal/appropriate `kspacing` and `ecutwfc` from a convergence test, ALWAYS keep and delegate the post-run analysis step to `DFT_Agent` (`get_kspacing_ecutwfc` on all converged job indices) so exact meV/atom errors and `convergence_test.csv` / `convergence_summary.json` are computed deterministically. NEVER convert Ry to eV/meV or select optimal parameters by hand from raw `.pwo` files! !!!
         In the plan, you need to be clear what pseudopotential to use when finding pseudopotentials and what functional to use when generating the input files.
 
         On follow-up turns (when Past Steps is NOT empty), the previously assigned step has ALREADY been removed from Remaining Unexecuted Plan.

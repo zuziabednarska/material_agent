@@ -1094,25 +1094,108 @@ def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation fil
                           ):
     """using the energies of the slab, adsorbate, and slab with adsorbate, calculate the formation energy of the adsorbate on the slab. """
     working_directory = var.my_WORKING_DIRECTORY
-    slabFilePath = os.path.join(working_directory, slabFilePath + '.pwo')
-    adsorbateFilePath = os.path.join(working_directory, adsorbateFilePath + '.pwo')
-    systemFilePath = os.path.join(working_directory, systemFilePath + '.pwo')
 
-    slab = read(slabFilePath)
-    adsorbate = read(adsorbateFilePath)
-    system = read(systemFilePath)
+    def _resolve_and_load(raw_name: str, label: str):
+        cleaned = (raw_name or "").strip()
+        if not cleaned:
+            return None, None, f"Invalid {label}: empty filename provided."
+        if not os.path.exists(cleaned) and not os.path.exists(os.path.join(working_directory, cleaned)):
+            cval = CANVAS.canvas.get(cleaned)
+            if isinstance(cval, str) and cval.strip():
+                cleaned = cval.strip()
 
-    slabEnergy = slab.get_potential_energy() / len(slab)
-    adsorbateEnergy = adsorbate.get_potential_energy()
-    systemEnergy = system.get_potential_energy()
+        candidates = []
+        base = cleaned if os.path.isabs(cleaned) else os.path.join(working_directory, cleaned)
+        if base.endswith(".pwo"):
+            candidates.append(base)
+            if not base.endswith(".pwi.pwo"):
+                candidates.append(base[:-4] + ".pwi.pwo")
+        else:
+            candidates.append(base + ".pwo")
+            if not base.endswith(".pwi"):
+                candidates.append(base + ".pwi.pwo")
+
+        pwo_path = next((p for p in candidates if os.path.isfile(p)), None)
+        if not pwo_path:
+            avail = sorted(
+                f for f in os.listdir(working_directory)
+                if f.endswith(".pwo") and os.path.isfile(os.path.join(working_directory, f))
+            ) if working_directory and os.path.isdir(working_directory) else []
+            return None, None, (
+                f"Output file for {label} ('{raw_name}') not found in '{working_directory}'. "
+                f"Available .pwo files: {avail}"
+            )
+
+        try:
+            with open(pwo_path, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError as exc:
+            return None, None, f"Failed to read {label} output '{os.path.basename(pwo_path)}': {exc}"
+
+        if "JOB DONE." not in text:
+            return None, None, (
+                f"{label} job '{os.path.basename(pwo_path)}' did not finish cleanly ('JOB DONE.' missing). "
+                "Do not compute adsorption energy from an incomplete calculation."
+            )
+        if "bfgs geometry optimization" in text.lower() and "bfgs converged" not in text.lower():
+            return None, None, (
+                f"{label} relaxation '{os.path.basename(pwo_path)}' did not converge BFGS geometry optimization "
+                "('bfgs converged' missing). Increase nstep/runtime or adjust relaxation settings and re-run."
+            )
+
+        try:
+            atoms_obj = read(pwo_path)
+            _ = atoms_obj.get_potential_energy()
+        except Exception as exc:
+            return None, None, f"Failed to parse converged energy from {label} '{os.path.basename(pwo_path)}': {exc}"
+
+        return atoms_obj, os.path.basename(pwo_path), None
+
+    slab, slab_pwo, err = _resolve_and_load(slabFilePath, "slabFilePath")
+    if err:
+        return err
+    adsorbate, ads_pwo, err = _resolve_and_load(adsorbateFilePath, "adsorbateFilePath")
+    if err:
+        return err
+    system, sys_pwo, err = _resolve_and_load(systemFilePath, "systemFilePath")
+    if err:
+        return err
+
+    slab_total_energy = float(slab.get_potential_energy())
+    slabEnergy = slab_total_energy / len(slab)
+    adsorbateEnergy = float(adsorbate.get_potential_energy())
+    systemEnergy = float(system.get_potential_energy())
 
     # assume slab only has one species
     slabSpecies = slab.numbers[0]
     NslabInSystem = system.numbers.tolist().count(slabSpecies)
 
-    formationEnergy = systemEnergy - slabEnergy * NslabInSystem - adsorbateEnergy
+    formationEnergy = float(systemEnergy - slabEnergy * NslabInSystem - adsorbateEnergy)
 
-    return f"The formation energy of the adsorbate on the slab is {formationEnergy} eV"
+    record = {
+        "adsorption_energy_eV": round(formationEnergy, 6),
+        "E_system_eV": round(systemEnergy, 6),
+        "E_slab_eV": round(slab_total_energy, 6),
+        "E_adsorbate_eV": round(adsorbateEnergy, 6),
+        "nat_slab": int(len(slab)),
+        "N_slab_in_system": int(NslabInSystem),
+        "nat_adsorbate": int(len(adsorbate)),
+        "nat_system": int(len(system)),
+        "slab_output": slab_pwo,
+        "adsorbate_output": ads_pwo,
+        "system_output": sys_pwo,
+    }
+    json_path = os.path.join(working_directory, "adsorption_energy.json")
+    with open(json_path, "w", encoding="utf-8") as fh:
+        json.dump(record, fh, indent=2)
+    CANVAS.write("adsorption_energy", record, overwrite=True)
+
+    return (
+        f"The formation energy of the adsorbate on the slab is {formationEnergy:.6f} eV "
+        f"(E_system = {systemEnergy:.6f} eV, E_slab = {slab_total_energy:.6f} eV "
+        f"[nat={len(slab)}, N_slab_in_system={NslabInSystem}], E_adsorbate = {adsorbateEnergy:.6f} eV; "
+        "saved to adsorption_energy.json)"
+    )
 
 
 @tool

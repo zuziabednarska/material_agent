@@ -483,7 +483,7 @@ def write_QE_script_w_ASE(
     calculation: Annotated[str, "Type of calculation to perform, e.g. 'scf', 'relax', or 'ensemble'. Set to 'ensemble', when running ensemble calculation"] = 'scf',
     restart_mode: Annotated[Literal['from_scratch', 'restart'], "Restart mode"] = 'from_scratch',
     prefix: Annotated[str, "Prefix for the output files (leave 'qe' to auto-derive unique prefix from filename)"] = 'qe',
-    disk_io: Annotated[Literal['none', 'minimal', 'nowf', 'low', 'medium', 'high'], "Disk I/O level ('none' recommended for independent scf runs)"] = 'none',
+    disk_io: Annotated[Literal['auto', 'none', 'minimal', 'nowf', 'low', 'medium', 'high'], "Disk I/O level ('auto' selects 'none' for independent scf runs and 'low' for relax/restart/ensemble)"] = 'auto',
     ibrav: Annotated[int, "Bravais-lattice index. Must be 0 because ASE writes explicit CELL_PARAMETERS."] = 0,
     nat: Annotated[int, "Number of atoms in the unit cell (0 = auto-computed from inputAtomsDir)"] = 0,
     ntyp: Annotated[int, "Number of atom types in the unit cell (0 = auto-computed from inputAtomsDir)"] = 0,
@@ -541,7 +541,8 @@ def write_QE_script_w_ASE(
             return f"Invalid pseudopotential file: {pseudo}. Make sure to supply the correct pseudopotential file name."
         pseudopotentials[element] = cleaned_pseudo
 
-    disk_io = disk_io or ('none' if (calculation == 'scf' and restart_mode == 'from_scratch') else 'low')
+    if not disk_io or disk_io == 'auto':
+        disk_io = 'none' if (calculation == 'scf' and restart_mode == 'from_scratch') else 'low'
     if ecutwfc <= 0:
         return f"Invalid ecutwfc={ecutwfc}: must be a positive number (typically 30-100 Ry)."
     if ecutrho <= 0:
@@ -616,7 +617,15 @@ def write_QE_script_w_ASE(
     # Auto-derive nat and ntyp directly from the loaded ASE Atoms object so they
     # always match ATOMIC_POSITIONS and ATOMIC_SPECIES written by ASE.
     nat = len(atoms)
-    ntyp = len(set(atoms.get_chemical_symbols()))
+    present_elements = sorted(set(atoms.get_chemical_symbols()))
+    ntyp = len(present_elements)
+    missing_elements = [el for el in present_elements if el not in pseudopotentials]
+    if missing_elements:
+        return (
+            f"Missing pseudopotential(s) for element(s) {missing_elements} present in '{tmpinputAtomsDir}' "
+            f"(structure contains {present_elements}, but listofElements={list(pseudopotentials.keys())}). "
+            "Please call find_pseudopotential for each missing element and pass all elements in listofElements and ppfiles."
+        )
 
     filenameWDir = os.path.join(WORKING_DIRECTORY, filename)
     job_stem = _sanitize_qe_job_stem(filename)

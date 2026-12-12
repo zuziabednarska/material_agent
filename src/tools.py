@@ -383,12 +383,15 @@ def _rewrite_qe_control_isolation(
     job_stem: str,
     working_directory: str,
     force_disk_io_none: bool = True,
+    force_calculation_scf: bool = False,
 ) -> List[str]:
     """Ensure a QE ``.pwi`` file uses an isolated ``outdir`` and ``prefix`` to prevent parallel I/O races.
 
     Rewrites (or inserts into ``&CONTROL``) ``outdir = './out/<job_stem>'``,
-    ``prefix = '<job_stem>'``, and optionally ``disk_io = 'none'`` (safe and
-    fast for independent ``scf`` convergence/EOS scans). Also creates the
+    ``prefix = '<job_stem>'``, optionally ``disk_io = 'none'`` (safe and
+    fast for independent ``scf`` convergence/EOS scans), and optionally
+    ``calculation = 'scf'`` so convergence tests cloned from a ``relax``
+    template never waste compute on BFGS ionic steps. Also creates the
     target ``./out/<job_stem>`` directory so Fortran ``pw.x`` never fails on
     missing parent directories.
     """
@@ -398,6 +401,7 @@ def _rewrite_qe_control_isolation(
     has_outdir = False
     has_prefix = False
     has_disk_io = False
+    has_calculation = False
     control_idx = None
     updated = list(lines)
 
@@ -415,9 +419,14 @@ def _rewrite_qe_control_isolation(
         elif force_disk_io_none and re.match(r"^disk_io\s*=", low):
             updated[i] = "   disk_io          = 'none'\n"
             has_disk_io = True
+        elif force_calculation_scf and re.match(r"^calculation\s*=", low):
+            updated[i] = "   calculation      = 'scf'\n"
+            has_calculation = True
 
     if control_idx is not None:
         inserts = []
+        if force_calculation_scf and not has_calculation:
+            inserts.append("   calculation      = 'scf'\n")
         if not has_outdir:
             inserts.append(f"   outdir           = '{outdir_rel}'\n")
         if not has_prefix:
@@ -898,6 +907,7 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
             job_stem=_sanitize_qe_job_stem(new_file_name),
             working_directory=WORKING_DIRECTORY,
             force_disk_io_none=True,
+            force_calculation_scf=True,
         )
 
         print(new_file_name)
@@ -927,6 +937,7 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
             job_stem=_sanitize_qe_job_stem(new_file_name),
             working_directory=WORKING_DIRECTORY,
             force_disk_io_none=True,
+            force_calculation_scf=True,
         )
 
         job_list_dict[new_file_name] = {'k': kspacing_min, 'ecutwfc': e}
@@ -935,10 +946,20 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
         with open(new_input_file, 'w') as f:
             f.writelines(lines)
 
-    job_list = list(set(job_list))
-    old_job_list = CANVAS.canvas.get('ready_to_run_job_list', []).copy()
-    job_list = list(set(old_job_list + job_list))
+    template_basename = os.path.basename(input_file)
+    new_jobs_set = set(job_list)
+    old_job_list = [
+        j for j in CANVAS.canvas.get('ready_to_run_job_list', [])
+        if j != template_basename or j in new_jobs_set
+    ]
+    job_list = sorted(set(old_job_list) | new_jobs_set)
     CANVAS.write('ready_to_run_job_list', job_list, overwrite=True)
+
+    scratch_list = CANVAS.canvas.get('scratch_job_list', [])
+    if isinstance(scratch_list, list) and template_basename in scratch_list:
+        cleaned_scratch = [j for j in scratch_list if j != template_basename]
+        CANVAS.write('scratch_job_list', cleaned_scratch, overwrite=True)
+
     merged_jobs_k_and_ecut = dict(CANVAS.canvas.get('jobs_K_and_ecut', {}))
     merged_jobs_k_and_ecut.update(job_list_dict)
     CANVAS.write('jobs_K_and_ecut', merged_jobs_k_and_ecut, overwrite=True)

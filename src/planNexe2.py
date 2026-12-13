@@ -762,7 +762,8 @@ Background user request (reference only — do NOT complete the whole request in
 STRICT SCOPE RULE:
 - Perform ONLY the single assigned step above ("{task.step}").
 - Do NOT perform any of the deferred future steps listed above.
-- NEVER fabricate or copy an experimental/initial number onto CANVAS without a real tool output; if a required job is still pending in `ready_to_run_job_list` (not yet in `finished_job_list`), report that it must be submitted by HPC_Agent first.
+- NEVER fabricate or copy an experimental/initial number onto CANVAS without a real tool output; if a required DFT/HPC calculation output (.pwo) has not been executed yet, report that it must be submitted by HPC_Agent first.
+- If your assigned step asks to generate input files (e.g., convergence or EOS sweeps) and a prerequisite `.pwi` template is not on CANVAS yet, create that template yourself in this turn with `write_QE_script_w_ASE(..., ready_to_run_job=False)` before calling `generate_convergence_test` / `generate_eos_test` — NEVER ask HPC_Agent to generate `.pwi` files.
 - Record the output of this single step on CANVAS if applicable, then STOP immediately and reply with a single sentence starting with "Intermediate Answer: ...".
 """
 

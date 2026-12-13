@@ -1308,18 +1308,35 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
 
 
 @tool
-def get_kspacing_ecutwfc(jobFileIdx: Annotated[List[int], "indexs of files in the finished job list of files of interest, which will be used to determine the kspacing and ecutwfc"],
-                         threshold: Annotated[float, "the threshold mev/atom to determine the convergence"] = 1.0) -> str:
-    '''Read the convergen test result and determine the kspacing and ecutwfc used in the production
+def get_kspacing_ecutwfc(
+    jobFileIdx: Annotated[List[int], "indexs of files in the finished job list of files of interest, which will be used to determine the kspacing and ecutwfc"],
+    threshold: Annotated[float, "Convergence threshold in meV/atom (NOT eV/atom; typical values: 1.0 to 10.0 meV/atom; note 0.001 eV/atom = 1.0 meV/atom, 0.01 eV/atom = 10.0 meV/atom). Default is 1.0 meV/atom."] = 1.0,
+) -> str:
+    '''Read the convergence test results and determine the kspacing and ecutwfc for production calculations.
     Input:
-        jobFileIdx: list, the indexs of files in the finished job list, which will be used to determine the kspacing and ecutwfc
-        threshold: float , the threshold mev/atom to determine the convergence
-    output: str, the kspacing and ecutwfc used in the production
+        jobFileIdx: list, the indices of convergence-test files in finished_job_list
+        threshold: float, convergence threshold in meV/atom (NOT eV/atom! Default 1.0 meV/atom; 0.01 eV/atom = 10.0 meV/atom)
+    Output: str, the selected kspacing and ecutwfc for production calculations
     '''
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
 
     if not isinstance(jobFileIdx, list) or not jobFileIdx or not all(isinstance(i, int) for i in jobFileIdx):
         return "Invalid jobFileIdx: must be a non-empty list of integer indices into finished_job_list."
+
+    try:
+        threshold_val = float(threshold)
+    except (TypeError, ValueError):
+        return f"Invalid threshold={threshold!r}: must be a numeric value in meV/atom (e.g., 1.0 or 5.0)."
+    if not np.isfinite(threshold_val) or threshold_val <= 0:
+        return f"Invalid threshold={threshold_val}: must be a positive value in meV/atom (e.g., 1.0)."
+    if threshold_val < 0.1:
+        return (
+            f"Invalid threshold={threshold_val} meV/atom: values below 0.1 meV/atom are unrealistically "
+            f"tight (below plane-wave DFT SCF numerical noise at conv_thr=1e-6 Ry). "
+            f"Did you pass eV/atom instead of meV/atom? Remember: 0.001 eV/atom = 1.0 meV/atom, "
+            f"0.01 eV/atom = 10.0 meV/atom. Please call get_kspacing_ecutwfc again with threshold in "
+            f"meV/atom (e.g., threshold=1.0 or omit threshold to use the default 1.0 meV/atom)."
+        )
 
     job_dict = CANVAS.canvas.get('jobs_K_and_ecut', {})
     finished_jobs = CANVAS.canvas.get('finished_job_list', []).copy()
@@ -1364,7 +1381,7 @@ def get_kspacing_ecutwfc(jobFileIdx: Annotated[List[int], "indexs of files in th
             ecut_val = float(match.group('ecut'))
 
         energy_list.append(energy)
-        Natom = atom.get_number_of_atoms()
+        Natom = len(atom)
         kspacing.append(k_val)
         ecutwfc.append(int(ecut_val) if float(ecut_val).is_integer() else ecut_val)
         goodJob.append(job)

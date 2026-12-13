@@ -53,6 +53,7 @@ import numpy as np
 import pandas as pd
 from ase import Atoms
 from ase.build import add_adsorbate, bulk
+from ase.data import covalent_radii
 from ase.eos import EquationOfState
 from ase.io import read, write
 from autocat.adsorption import get_adsorbate_height_estimate
@@ -197,10 +198,10 @@ def generateSurface_and_getPossibleSite(species: Annotated[str, "Element symbol"
 
 @tool
 def generate_myAdsorbate(symbols: Annotated[str, "Element symbols of the adsorbate (Do not use any delimiters)"],
-                         positions: Annotated[List[List[float]], "Positions of the atoms in the adsorbate, e.g. [[x1, y1, z1], [x2, y2, z2], ...], following the same order as the symbols."],
+                         positions: Annotated[List[List[float]], "Positions of the atoms in the adsorbate in Angstrom, e.g. [[x1, y1, z1], [x2, y2, z2], ...], following the same order as the symbols. For surface adsorption on a slab (surface normal +z), orient linear/polar molecules vertically along +z with the binding atom at [0, 0, 0] (e.g., CO binding C-down: [[0.0, 0.0, 0.0], [0.0, 0.0, 1.128]], NOT horizontally along +x)."],
                          AdsorbateFileName: Annotated[str, "Name (not a path) of the adsorbate file to be saved in traj format"]
                          ):
-    """Generate an adsorbate structure and save it."""
+    """Generate an adsorbate structure and save it. For surface adsorption (slab normal +z), orient linear adsorbates vertically along +z with the surface-binding atom at the lowest z (e.g. CO: C at [0,0,0], O at [0,0,1.128])."""
     clean_name = (AdsorbateFileName or "").strip()
     if not clean_name or '/' in clean_name or '\\' in clean_name:
         return "Invalid AdsorbateFileName: must be a plain filename without '/' (e.g., 'CO.traj')."
@@ -231,13 +232,14 @@ def generate_myAdsorbate(symbols: Annotated[str, "Element symbols of the adsorba
 def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure"],
                     adsorbatePath: Annotated[str, "Path to the adsorbate structure"],
                     mySites: Annotated[List[List[float]], "List of adsorption sites you want to put adsorbates on, e.g. [[x1, y1], [x2, y2], ...]"],
-                    rotations: Annotated[List[List[Any]], "List of [angle_deg, axis] rotations for each adsorbate, e.g. [[0.0, 'x']] or [[90.0, 'x'], [180.0, 'y']]. Leave empty [] for no rotation (0.0 deg around 'x')."] = [],
+                    rotations: Annotated[List[List[Any]], "List of [angle_deg, axis] rotations for each adsorbate, e.g. [[0.0, 'x']] or [[90.0, 'y']]. Leave empty [] for no rotation (0.0 deg around 'x')."] = [],
                     surfaceWithAdsorbateFileName: Annotated[str, "Name (not a path) of the surface adsorbated with adsorbate to be saved in traj format"] = "surface_with_adsorbate.traj",
                     ):
     """
     Add adsorbate to the surface structure and save it.
     The third argument must be a list in the form of [[x1, y1], [x2, y2], ...], where x and y are the coordinates of the adsorption sites.
     The forth argument is a list of [angle_deg, axis] pairs (e.g. [[0.0, 'x']]), or empty [] for no rotation.
+    Rejects placements that create severe steric clashes between adsorbate and surface atoms (< 0.85 * sum of covalent radii).
     """
     clean_out = (surfaceWithAdsorbateFileName or "").strip()
     if not clean_out or '/' in clean_out or '\\' in clean_out:
@@ -314,6 +316,41 @@ def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure
         myHeight = get_adsorbate_height_estimate(mySurface, _myAdsorbate, (oneSites[0], oneSites[1]), anchor_atom_index=lowestAtomIndex)
         add_adsorbate(mySurface, _myAdsorbate, height=myHeight, position=(oneSites[0], oneSites[1]), mol_index=lowestAtomIndex)
 
+    # Validate interatomic distances between newly added adsorbate atoms and the
+    # underlying surface using universal covalent-radius bounds (0.85 * (r_a + r_s)).
+    # Catches unphysical flat/horizontal placements (e.g. CO along +x putting O at
+    # 1.60 A above Pt) that cause violent SCF divergence in Quantum ESPRESSO.
+    min_pair_dist = float("inf")
+    clashes: List[str] = []
+    if len(mySurface) > initial_nat and initial_nat > 0:
+        dists = mySurface.get_all_distances(mic=True)
+        syms = mySurface.get_chemical_symbols()
+        nums = mySurface.get_atomic_numbers()
+        for a_idx in range(initial_nat, len(mySurface)):
+            r_a = float(covalent_radii[nums[a_idx]])
+            for s_idx in range(initial_nat):
+                d = float(dists[a_idx, s_idx])
+                if d < min_pair_dist:
+                    min_pair_dist = d
+                r_s = float(covalent_radii[nums[s_idx]])
+                min_allowed = 0.85 * (r_a + r_s)
+                if d < min_allowed:
+                    clashes.append(
+                        f"{syms[a_idx]}(#{a_idx})-{syms[s_idx]}(#{s_idx})={d:.3f} A "
+                        f"< {min_allowed:.3f} A (0.85 * [{r_a:.2f}+{r_s:.2f}] A)"
+                    )
+
+    if clashes:
+        clash_preview = "; ".join(clashes[:3])
+        return (
+            f"Unphysical adsorbate-surface clash detected ({clash_preview}). "
+            f"This usually happens when a linear adsorbate (like CO) was created lying horizontally "
+            f"along +x/+y instead of vertically along +z. Please either regenerate the adsorbate "
+            f"oriented vertically along +z with the binding atom at [0, 0, 0] (e.g. CO: "
+            f"[[0.0, 0.0, 0.0], [0.0, 0.0, 1.128]]) or pass an appropriate rotation such as "
+            f"rotations=[[-90.0, 'y']] / [[90.0, 'y']] so non-binding atoms point away from the surface."
+        )
+
     parentPath = os.path.dirname(resolved_surface)
 
     absPath = os.path.join(parentPath, clean_out)
@@ -322,9 +359,10 @@ def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure
     relaPath = absPath.split(f'{DirOfInterests}/')[-1]
     stem = _sanitize_qe_job_stem(clean_out)
     CANVAS.write(f"surface_with_adsorbate_{stem}", relaPath, overwrite=True)
+    dist_note = f", min_adsorbate_surface_dist={min_pair_dist:.3f} A" if np.isfinite(min_pair_dist) else ""
     return (
         f"Surface with adsorbate saved at {relaPath} "
-        f"(nat={len(mySurface)}, added {len(mySurface) - initial_nat} adsorbate atoms; "
+        f"(nat={len(mySurface)}, added {len(mySurface) - initial_nat} adsorbate atoms{dist_note}; "
         f"recorded on CANVAS under 'surface_with_adsorbate_{stem}')"
     )
 

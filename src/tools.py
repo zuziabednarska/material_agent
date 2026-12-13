@@ -460,6 +460,10 @@ def _rewrite_qe_control_isolation(
         elif force_calculation_scf and re.match(r"^calculation\s*=", low):
             updated[i] = "   calculation      = 'scf'\n"
             has_calculation = True
+        elif force_calculation_scf and re.match(r"^nosym\s*=", low):
+            # Convergence scf points cloned from a slab relax template should keep
+            # crystal symmetry enabled for faster irreducible k-point sampling.
+            updated[i] = ""
 
     if control_idx is not None:
         inserts = []
@@ -474,29 +478,26 @@ def _rewrite_qe_control_isolation(
         if inserts:
             updated[control_idx + 1 : control_idx + 1] = inserts
 
-    return updated
+    return [ln for ln in updated if ln != ""]
 
 
-def _compute_kpoints_from_kspacing(
+def _detect_vacuum_axes(
     atoms: Atoms,
-    kspacing: float,
     vacuum_gap_angstrom: float = 7.0,
-) -> List[int]:
-    """Compute an odd Monkhorst-Pack k-point grid from ``kspacing``, forcing ``k=1`` along vacuum/non-periodic axes."""
+) -> List[bool]:
+    """Return a 3-element mask indicating which cell axes contain vacuum or are non-periodic."""
     cell = np.asarray(atoms.cell, dtype=float)
     vol = abs(float(np.linalg.det(cell))) if cell.shape == (3, 3) else 0.0
     pbc = atoms.get_pbc()
     scaled = atoms.get_scaled_positions() % 1.0 if len(atoms) > 0 else np.zeros((0, 3))
 
-    kpoints: List[int] = []
+    vacuum_mask: List[bool] = []
     for axis in range(3):
         vec_len = float(np.linalg.norm(cell[axis]))
         if vec_len <= 1e-8 or not bool(pbc[axis]):
-            kpoints.append(1)
+            vacuum_mask.append(True)
             continue
 
-        # Detect slab/molecule vacuum along a periodic axis via the largest
-        # perpendicular interplanar gap between atomic fractional coordinates.
         is_vacuum_axis = False
         if len(scaled) > 0:
             coords = np.sort(scaled[:, axis])
@@ -507,8 +508,23 @@ def _compute_kpoints_from_kspacing(
             perp_height = (vol / cross_norm) if (vol > 1e-8 and cross_norm > 1e-8) else vec_len
             if max_frac_gap * perp_height >= vacuum_gap_angstrom:
                 is_vacuum_axis = True
+        vacuum_mask.append(is_vacuum_axis)
+    return vacuum_mask
 
-        if is_vacuum_axis:
+
+def _compute_kpoints_from_kspacing(
+    atoms: Atoms,
+    kspacing: float,
+    vacuum_gap_angstrom: float = 7.0,
+) -> List[int]:
+    """Compute an odd Monkhorst-Pack k-point grid from ``kspacing``, forcing ``k=1`` along vacuum/non-periodic axes."""
+    cell = np.asarray(atoms.cell, dtype=float)
+    vacuum_mask = _detect_vacuum_axes(atoms, vacuum_gap_angstrom=vacuum_gap_angstrom)
+
+    kpoints: List[int] = []
+    for axis in range(3):
+        vec_len = float(np.linalg.norm(cell[axis]))
+        if vacuum_mask[axis] or vec_len <= 1e-8:
             kpoints.append(1)
             continue
 
@@ -681,30 +697,56 @@ def write_QE_script_w_ASE(
     os.makedirs(os.path.join(WORKING_DIRECTORY, "out", job_stem), exist_ok=True)
 
     kpoints = _compute_kpoints_from_kspacing(atoms, kspacing)
+    vacuum_axes = _detect_vacuum_axes(atoms)
+    is_slab = sum(1 for v in vacuum_axes if v) == 1
+    calc_low = str(calculation).strip().lower()
+
+    # Physically motivated QE stability defaults for 2D metallic slabs (1 vacuum axis):
+    #  - mixing_mode='local-TF' + mixing_beta=0.3 suppresses long-wavelength charge
+    #    sloshing across the slab+vacuum cell (vs QE's aggressive plain/0.7 default).
+    #  - nosym=True on slab relax/vc-relax prevents fatal 'checkallsym (1)' aborts
+    #    when USPP/FFT force noise breaks exact hexagonal symmetry on BFGS step 1.
+    # Caller-supplied keys in additional_input always take precedence.
+    effective_electron_maxstep = int(electron_maxstep)
+    slab_defaults: Dict[str, Any] = {}
+    additional_lower = {str(k).strip().lower() for k in additional_input.keys()}
+    if is_slab:
+        if str(occupations).strip().lower() == "smearing":
+            if "mixing_mode" not in additional_lower:
+                slab_defaults["mixing_mode"] = "local-TF"
+            if "mixing_beta" not in additional_lower:
+                slab_defaults["mixing_beta"] = 0.3
+            if effective_electron_maxstep < 150:
+                effective_electron_maxstep = 150
+        if calc_low in {"relax", "vc-relax"} and "nosym" not in additional_lower:
+            slab_defaults["nosym"] = True
+
+    qe_input_data: Dict[str, Any] = {
+        'calculation': calculation,
+        'restart_mode': restart_mode,
+        'prefix': effective_prefix,
+        'pseudo_dir': resolved_pseudo_dir,
+        'outdir': outdir_rel,
+        'disk_io': disk_io,
+        'ibrav': ibrav,
+        'nat': nat,
+        'ntyp': ntyp,
+        'ecutwfc': ecutwfc,
+        'ecutrho': ecutrho,
+        'occupations': occupations,
+        'smearing': smearing,
+        'degauss': degauss,
+        'conv_thr': conv_thr,
+        'electron_maxstep': effective_electron_maxstep,
+        'input_dft': input_dft,
+        **slab_defaults,
+        **additional_input,
+    }
 
     # Write the input script
     write(filenameWDir,
           atoms,
-          input_data={
-              'calculation': calculation,
-              'restart_mode': restart_mode,
-              'prefix': effective_prefix,
-              'pseudo_dir': resolved_pseudo_dir,
-              'outdir': outdir_rel,
-              'disk_io': disk_io,
-              'ibrav': ibrav,
-              'nat': nat,
-              'ntyp': ntyp,
-              'ecutwfc': ecutwfc,
-              'ecutrho': ecutrho,
-              'occupations': occupations,
-              'smearing': smearing,
-              'degauss': degauss,
-              'conv_thr': conv_thr,
-              'electron_maxstep': electron_maxstep,
-              'input_dft': input_dft,
-              **additional_input
-          },
+          input_data=qe_input_data,
           format='espresso-in',
           pseudopotentials=pseudopotentials,
           kpts=tuple(kpoints)
@@ -722,17 +764,18 @@ def write_QE_script_w_ASE(
 
     kpts_str = "x".join(str(int(k)) for k in kpoints)
     relax_note = ""
-    if str(calculation).strip().lower() == "relax" and ntyp == 1 and nat <= 4 and all(atoms.pbc):
+    if calc_low == "relax" and ntyp == 1 and nat <= 4 and all(atoms.pbc):
         relax_note = (
             " [Physics note: calculation='relax' keeps CELL_PARAMETERS fixed and cannot change the "
             "lattice constant of a bulk crystal; to compute an equilibrium lattice constant use "
             "generate_eos_test + calculate_lc (or calculation='vc-relax').]"
         )
+    slab_note = f", slab_physics_defaults={slab_defaults}" if slab_defaults else ""
     return (
         f"Quantum Espresso input script is written to {filename} "
         f"(calculation={calculation}, input_dft={input_dft}, ecutwfc={float(ecutwfc)} Ry, "
         f"ecutrho={float(ecutrho)} Ry, kspacing={kspacing}, kpoints={kpts_str}, "
-        f"nat={nat}, ntyp={ntyp}, ppfiles={list(pseudopotentials.values())}){relax_note}"
+        f"nat={nat}, ntyp={ntyp}, ppfiles={list(pseudopotentials.values())}{slab_note}){relax_note}"
     )
 
 

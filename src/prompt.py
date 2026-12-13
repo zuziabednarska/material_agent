@@ -94,8 +94,8 @@ def build_hpc_agent_prompt(config: Optional[Dict[str, Any]] = None) -> str:
     qe_example = build_qe_submission_example(config)
     max_total_cores = cfg["max_nodes"] * cfg["max_cores_per_node"]
     half_node_cores = max(2, cfg["max_cores_per_node"] // 2)
-    relax_runtime_min = min(180, cfg["max_runtime_minutes"])
-    relax_runtime_max = min(240, cfg["max_runtime_minutes"])
+    relax_runtime_min = min(240, cfg["max_runtime_minutes"])
+    relax_runtime_max = min(360, cfg["max_runtime_minutes"])
 
     return f"""
             <Role>:

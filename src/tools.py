@@ -723,6 +723,35 @@ def write_QE_script_w_ASE(
     is_slab = sum(1 for v in vacuum_axes if v) == 1
     calc_low = str(calculation).strip().lower()
 
+    # When converged parameters have already been determined via get_kspacing_ecutwfc,
+    # enforce consistent ecutwfc across all production relaxations (slab, adsorbate,
+    # slab+adsorbate) for systematic DFT energy-difference error cancellation, and
+    # prevent accidentally using an overly dense kspacing on 2D slabs.
+    opt_params = CANVAS.canvas.get("optimal_convergence_params")
+    is_production_relax = (
+        calc_low in {"relax", "vc-relax"}
+        and "template" not in os.path.basename(filename).lower()
+        and isinstance(opt_params, dict)
+    )
+    if is_production_relax:
+        opt_ecut = opt_params.get("ecutwfc")
+        if opt_ecut is not None and abs(float(ecutwfc) - float(opt_ecut)) > 1e-3:
+            rho_mult_opt = _infer_ecutrho_multiplier(list(pseudopotentials.values()), resolved_pseudo_dir)
+            return (
+                f"Inconsistent ecutwfc={ecutwfc} Ry vs converged optimal_convergence_params['ecutwfc']={opt_ecut} Ry on CANVAS. "
+                f"For accurate adsorption/formation energy error cancellation, all production relaxations "
+                f"(clean slab, isolated adsorbate, and slab+adsorbate) MUST use the same converged ecutwfc={opt_ecut} Ry "
+                f"(and omit ecutrho or set ecutrho={float(opt_ecut) * float(rho_mult_opt)} Ry). "
+                f"Please call write_QE_script_w_ASE again with ecutwfc={opt_ecut}."
+            )
+        opt_k = opt_params.get("kspacing")
+        if is_slab and opt_k is not None and float(kspacing) < float(opt_k) - 1e-6:
+            return (
+                f"Overly dense kspacing={kspacing} vs converged optimal_convergence_params['kspacing']={opt_k} on CANVAS. "
+                f"Using kspacing={kspacing} on a 2D slab wastes ~3-4x compute and risks SLURM walltime limits. "
+                f"Please call write_QE_script_w_ASE again with kspacing={opt_k}."
+            )
+
     # Detect metallic 2D slabs (majority of atoms are metallic elements, excluding
     # non-metals/metalloids so semiconductor/oxide slabs like Si or TiO2 are untouched).
     _non_metal_elements = {
@@ -792,7 +821,8 @@ def write_QE_script_w_ASE(
           kpts=tuple(kpoints)
           )
 
-    if not ready_to_run_job:
+    effective_ready_to_run = bool(ready_to_run_job) or is_production_relax
+    if not effective_ready_to_run:
         destiJobList = 'scratch_job_list'
     else:
         destiJobList = 'ready_to_run_job_list'

@@ -756,6 +756,45 @@ def write_QE_script_w_ASE(
                 f"Using kspacing={kspacing} on a 2D slab wastes ~3-4x compute and risks SLURM walltime limits. "
                 f"Please call write_QE_script_w_ASE again with kspacing={opt_k}."
             )
+    elif calc_low in {"relax", "vc-relax"} and "template" not in os.path.basename(filename).lower():
+        # Even when optimal_convergence_params is not yet on CANVAS, guard against
+        # silently omitting ecutwfc (defaulting to 50 Ry) on one relaxation in a batch
+        # whose sibling relaxations in ready_to_run_job_list use a different cutoff.
+        peer_ecuts = []
+        peer_names = []
+        current_base = os.path.basename(filename)
+        for peer in CANVAS.canvas.get("ready_to_run_job_list") or []:
+            if not isinstance(peer, str) or os.path.basename(peer) == current_base:
+                continue
+            peer_path = peer if os.path.isabs(peer) else os.path.join(WORKING_DIRECTORY, peer)
+            if not os.path.isfile(peer_path):
+                continue
+            try:
+                with open(peer_path, "r", encoding="utf-8", errors="replace") as pfh:
+                    ptext = pfh.read()
+            except OSError:
+                continue
+            if not re.search(r"calculation\s*=\s*['\"](?:vc-)?relax['\"]", ptext, flags=re.IGNORECASE):
+                continue
+            m_ecut = re.search(r"\becutwfc\s*=\s*([0-9.+-eEdD]+)", ptext, flags=re.IGNORECASE)
+            if m_ecut:
+                try:
+                    peer_ecuts.append(float(m_ecut.group(1).replace("d", "e").replace("D", "e")))
+                    peer_names.append(os.path.basename(peer))
+                except ValueError:
+                    pass
+        if peer_ecuts and all(abs(e - peer_ecuts[0]) <= 1e-3 for e in peer_ecuts):
+            ref_ecut = peer_ecuts[0]
+            if abs(float(ecutwfc) - ref_ecut) > 1e-3:
+                rho_mult_ref = _infer_ecutrho_multiplier(list(pseudopotentials.values()), resolved_pseudo_dir)
+                return (
+                    f"Inconsistent ecutwfc={ecutwfc} Ry for '{current_base}' vs already-queued relaxation(s) "
+                    f"{peer_names} using ecutwfc={ref_ecut} Ry. Did you omit the `ecutwfc` argument "
+                    f"(which defaults to 50.0 Ry)? All relaxations in an adsorption/energy-difference batch "
+                    f"MUST share the exact same ecutwfc={ref_ecut} Ry (and omit ecutrho or set "
+                    f"ecutrho={float(ref_ecut) * float(rho_mult_ref)} Ry). Please call write_QE_script_w_ASE "
+                    f"again with ecutwfc={ref_ecut}."
+                )
 
     # Detect metallic 2D slabs (majority of atoms are metallic elements, excluding
     # non-metals/metalloids so semiconductor/oxide slabs like Si or TiO2 are untouched).
@@ -1271,6 +1310,25 @@ Please use the format: parameterX: suggestionX, reasonX; parameterY: suggestionY
     return finalSuggestion
 
 
+def _extract_pwo_cutoffs(text: str) -> Tuple[Optional[float], Optional[float]]:
+    """Extract ``(ecutwfc_Ry, ecutrho_Ry)`` reported in a Quantum ESPRESSO ``.pwo`` header."""
+    ecutwfc_val: Optional[float] = None
+    ecutrho_val: Optional[float] = None
+    m_wfc = re.search(r"kinetic-energy\s+cutoff\s*=\s*([0-9.+-eEdD]+)\s*Ry", text, flags=re.IGNORECASE)
+    if m_wfc:
+        try:
+            ecutwfc_val = float(m_wfc.group(1).replace("d", "e").replace("D", "e"))
+        except ValueError:
+            pass
+    m_rho = re.search(r"charge\s+density\s+cutoff\s*=\s*([0-9.+-eEdD]+)\s*Ry", text, flags=re.IGNORECASE)
+    if m_rho:
+        try:
+            ecutrho_val = float(m_rho.group(1).replace("d", "e").replace("D", "e"))
+        except ValueError:
+            pass
+    return ecutwfc_val, ecutrho_val
+
+
 @tool
 def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation file name, ending in pwi"],
                           adsorbateFilePath: Annotated[str, "the adsorbate calculation file name, ending in pwi"],
@@ -1282,7 +1340,7 @@ def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation fil
     def _resolve_and_load(raw_name: str, label: str):
         cleaned = (raw_name or "").strip()
         if not cleaned:
-            return None, None, f"Invalid {label}: empty filename provided."
+            return None, None, (None, None), f"Invalid {label}: empty filename provided."
         if not os.path.exists(cleaned) and not os.path.exists(os.path.join(working_directory, cleaned)):
             cval = CANVAS.canvas.get(cleaned)
             if isinstance(cval, str) and cval.strip():
@@ -1305,7 +1363,7 @@ def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation fil
                 f for f in os.listdir(working_directory)
                 if f.endswith(".pwo") and os.path.isfile(os.path.join(working_directory, f))
             ) if working_directory and os.path.isdir(working_directory) else []
-            return None, None, (
+            return None, None, (None, None), (
                 f"Output file for {label} ('{raw_name}') not found in '{working_directory}'. "
                 f"Available .pwo files: {avail}"
             )
@@ -1314,36 +1372,69 @@ def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation fil
             with open(pwo_path, "r", encoding="utf-8", errors="replace") as fh:
                 text = fh.read()
         except OSError as exc:
-            return None, None, f"Failed to read {label} output '{os.path.basename(pwo_path)}': {exc}"
+            return None, None, (None, None), f"Failed to read {label} output '{os.path.basename(pwo_path)}': {exc}"
 
         if "JOB DONE." not in text:
-            return None, None, (
+            return None, None, (None, None), (
                 f"{label} job '{os.path.basename(pwo_path)}' did not finish cleanly ('JOB DONE.' missing). "
                 "Do not compute adsorption energy from an incomplete calculation."
             )
         if "bfgs geometry optimization" in text.lower() and "bfgs converged" not in text.lower():
-            return None, None, (
+            return None, None, (None, None), (
                 f"{label} relaxation '{os.path.basename(pwo_path)}' did not converge BFGS geometry optimization "
                 "('bfgs converged' missing). Increase nstep/runtime or adjust relaxation settings and re-run."
             )
 
+        cutoffs = _extract_pwo_cutoffs(text)
         try:
             atoms_obj = read(pwo_path)
             _ = atoms_obj.get_potential_energy()
         except Exception as exc:
-            return None, None, f"Failed to parse converged energy from {label} '{os.path.basename(pwo_path)}': {exc}"
+            return None, None, cutoffs, f"Failed to parse converged energy from {label} '{os.path.basename(pwo_path)}': {exc}"
 
-        return atoms_obj, os.path.basename(pwo_path), None
+        return atoms_obj, os.path.basename(pwo_path), cutoffs, None
 
-    slab, slab_pwo, err = _resolve_and_load(slabFilePath, "slabFilePath")
+    slab, slab_pwo, slab_cutoffs, err = _resolve_and_load(slabFilePath, "slabFilePath")
     if err:
         return err
-    adsorbate, ads_pwo, err = _resolve_and_load(adsorbateFilePath, "adsorbateFilePath")
+    adsorbate, ads_pwo, ads_cutoffs, err = _resolve_and_load(adsorbateFilePath, "adsorbateFilePath")
     if err:
         return err
-    system, sys_pwo, err = _resolve_and_load(systemFilePath, "systemFilePath")
+    system, sys_pwo, sys_cutoffs, err = _resolve_and_load(systemFilePath, "systemFilePath")
     if err:
         return err
+
+    # Verify identical plane-wave cutoffs (ecutwfc and ecutrho) across all three
+    # subsystems so basis-set truncation errors cancel in E_ads = E_sys - E_slab - E_ads.
+    ecut_entries = [
+        ("slab", slab_pwo, slab_cutoffs[0], slab_cutoffs[1]),
+        ("adsorbate", ads_pwo, ads_cutoffs[0], ads_cutoffs[1]),
+        ("system", sys_pwo, sys_cutoffs[0], sys_cutoffs[1]),
+    ]
+    present_ecutwfc = [e[2] for e in ecut_entries if e[2] is not None]
+    present_ecutrho = [e[3] for e in ecut_entries if e[3] is not None]
+    ecutwfc_mismatch = len(present_ecutwfc) >= 2 and (max(present_ecutwfc) - min(present_ecutwfc) > 1e-3)
+    ecutrho_mismatch = len(present_ecutrho) >= 2 and (max(present_ecutrho) - min(present_ecutrho) > 1e-3)
+    if ecutwfc_mismatch or ecutrho_mismatch:
+        details = ", ".join(
+            f"{lbl}='{fname}' (ecutwfc={wfc} Ry, ecutrho={rho} Ry)"
+            for lbl, fname, wfc, rho in ecut_entries
+        )
+        target_wfc = max(present_ecutwfc) if present_ecutwfc else None
+        target_rho = max(present_ecutrho) if present_ecutrho else None
+        mismatched = [
+            fname
+            for _, fname, wfc, rho in ecut_entries
+            if (target_wfc is not None and wfc is not None and abs(wfc - target_wfc) > 1e-3)
+            or (target_rho is not None and rho is not None and abs(rho - target_rho) > 1e-3)
+        ]
+        return (
+            f"Cutoff mismatch across adsorption subsystems — refusing to compute an inconsistent "
+            f"adsorption energy: {details}. All three QE calculations MUST use identical ecutwfc and "
+            f"ecutrho for plane-wave basis-set error cancellation. Re-generate and re-run "
+            f"{mismatched} at ecutwfc={target_wfc} Ry (ecutrho={target_rho} Ry) before calling "
+            f"calculate_formation_E."
+        )
 
     slab_total_energy = float(slab.get_potential_energy())
     slabEnergy = slab_total_energy / len(slab)
@@ -1356,6 +1447,8 @@ def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation fil
 
     formationEnergy = float(systemEnergy - slabEnergy * NslabInSystem - adsorbateEnergy)
 
+    verified_ecutwfc = round(present_ecutwfc[0], 4) if present_ecutwfc else None
+    verified_ecutrho = round(present_ecutrho[0], 4) if present_ecutrho else None
     record = {
         "adsorption_energy_eV": round(formationEnergy, 6),
         "E_system_eV": round(systemEnergy, 6),
@@ -1368,17 +1461,25 @@ def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation fil
         "slab_output": slab_pwo,
         "adsorbate_output": ads_pwo,
         "system_output": sys_pwo,
+        "ecutwfc_Ry": verified_ecutwfc,
+        "ecutrho_Ry": verified_ecutrho,
+        "cutoffs_consistent": True,
     }
     json_path = os.path.join(working_directory, "adsorption_energy.json")
     with open(json_path, "w", encoding="utf-8") as fh:
         json.dump(record, fh, indent=2)
     CANVAS.write("adsorption_energy", record, overwrite=True)
 
+    cutoff_note = (
+        f", verified consistent cutoffs: ecutwfc={verified_ecutwfc} Ry, ecutrho={verified_ecutrho} Ry"
+        if verified_ecutwfc is not None
+        else ""
+    )
     return (
         f"The formation energy of the adsorbate on the slab is {formationEnergy:.6f} eV "
         f"(E_system = {systemEnergy:.6f} eV, E_slab = {slab_total_energy:.6f} eV "
-        f"[nat={len(slab)}, N_slab_in_system={NslabInSystem}], E_adsorbate = {adsorbateEnergy:.6f} eV; "
-        "saved to adsorption_energy.json)"
+        f"[nat={len(slab)}, N_slab_in_system={NslabInSystem}], E_adsorbate = {adsorbateEnergy:.6f} eV"
+        f"{cutoff_note}; saved to adsorption_energy.json)"
     )
 
 

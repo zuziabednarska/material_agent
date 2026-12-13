@@ -1963,12 +1963,46 @@ def add_resource_suggestion(
                 f"(e.g., '{mpi_cmd} pw.x -i {clean_input} > {expected_output}')."
             )
 
+    # Programmatic SLURM resource safety floors for Quantum ESPRESSO inputs:
+    # prevents OOM on large vacuum boxes (e.g. CO in 8460 A^3 box) and prevents
+    # under-sized cores or 60-min timeouts on multi-step slab relaxations.
+    effective_ntasks = ntasks
+    effective_runtime = runtime_min
+    floor_notes: List[str] = []
+    if clean_input.endswith(".pwi"):
+        try:
+            with open(input_path, "r", encoding="utf-8", errors="replace") as fh:
+                pwi_txt = fh.read()
+            m_calc = re.search(
+                r"calculation\s*=\s*['\"]?([A-Za-z0-9_-]+)['\"]?",
+                pwi_txt,
+                re.IGNORECASE,
+            )
+            calc_type = m_calc.group(1).lower() if m_calc else "scf"
+            atoms_in = read(input_path, format="espresso-in")
+            nat_in = len(atoms_in)
+            vol_in = float(atoms_in.get_volume()) if atoms_in.cell is not None else 0.0
+            full_node = min(max_allowed_tasks, int(hpc_cfg["max_cores_per_node"]))
+            half_node = min(max_allowed_tasks, max(2, int(hpc_cfg["max_cores_per_node"]) // 2))
+            if vol_in >= 1000.0 and effective_ntasks < half_node:
+                effective_ntasks = half_node
+                floor_notes.append(f"ntasks raised to {effective_ntasks} for RAM safety (V={vol_in:.0f} A^3)")
+            if nat_in >= 8 and effective_ntasks < full_node:
+                effective_ntasks = full_node
+                floor_notes.append(f"ntasks raised to full node {effective_ntasks} (nat={nat_in})")
+            min_relax_rt = min(180, int(hpc_cfg["max_runtime_minutes"]))
+            if nat_in >= 8 and calc_type in {"relax", "vc-relax"} and effective_runtime < min_relax_rt:
+                effective_runtime = min_relax_rt
+                floor_notes.append(f"runtime raised to {effective_runtime} min for slab {calc_type}")
+        except Exception:
+            pass
+
     new_resource_dict = {
         clean_input: {
             "partition": clean_partition,
             "nnodes": nnodes,
-            "ntasks": ntasks,
-            "runtime": runtime_min,
+            "ntasks": effective_ntasks,
+            "runtime": effective_runtime,
             "submissionScript": clean_script,
             "outputFilename": clean_output,
         }
@@ -1980,11 +2014,12 @@ def add_resource_suggestion(
 
     add_to_database(new_resource_dict, db_file)
 
+    floor_str = f"; safety floor applied: {', '.join(floor_notes)}" if floor_notes else ""
     return (
         f"Resource suggestion for {clean_input} saved successfully "
         f"(cluster={hpc_cfg['cluster_name']}, partition={clean_partition}, "
-        f"nnodes={nnodes}, ntasks={ntasks}, runtime={runtime_min} min, "
-        f"outputFilename={clean_output})"
+        f"nnodes={nnodes}, ntasks={effective_ntasks}, runtime={effective_runtime} min, "
+        f"outputFilename={clean_output}{floor_str})"
     )
 
 

@@ -2144,6 +2144,102 @@ def _read_qe_pwo_diagnostic(out_path: str, max_chars: int = 260) -> str:
     return summary
 
 
+def _warm_restart_pwi_from_pwo(pwi_path: str, pwo_path: str) -> bool:
+    """Update ``ATOMIC_POSITIONS`` in a ``relax`` ``.pwi`` from the last BFGS step of a timed-out ``.pwo``.
+
+    Preserves all fixed-layer flags (``0 0 0``) from the original ``.pwi`` and
+    only rewrites when element counts, element order, and units (``angstrom``)
+    match exactly. Returns ``True`` if coordinates were updated.
+    """
+    if not (pwi_path and pwo_path and os.path.isfile(pwi_path) and os.path.isfile(pwo_path)):
+        return False
+    try:
+        with open(pwi_path, "r", encoding="utf-8", errors="replace") as fh:
+            pwi_lines = fh.readlines()
+        pwi_text = "".join(pwi_lines)
+        m_calc = re.search(
+            r"calculation\s*=\s*['\"]?([A-Za-z0-9_-]+)['\"]?",
+            pwi_text,
+            re.IGNORECASE,
+        )
+        if not m_calc or m_calc.group(1).lower() != "relax":
+            return False
+
+        # Locate ATOMIC_POSITIONS block in .pwi
+        pwi_start = None
+        pwi_unit = ""
+        for idx, line in enumerate(pwi_lines):
+            stripped = line.strip()
+            if stripped.upper().startswith("ATOMIC_POSITIONS"):
+                pwi_start = idx
+                pwi_unit = stripped.lower()
+                break
+        if pwi_start is None or "angstrom" not in pwi_unit:
+            return False
+
+        pwi_rows: List[tuple[int, str, str]] = []
+        j = pwi_start + 1
+        while j < len(pwi_lines):
+            row = pwi_lines[j].strip()
+            if not row:
+                break
+            parts = row.split()
+            if len(parts) < 4:
+                break
+            try:
+                float(parts[1]); float(parts[2]); float(parts[3])
+            except ValueError:
+                break
+            flags = ("   " + " ".join(parts[4:])) if len(parts) > 4 else ""
+            pwi_rows.append((j, parts[0], flags))
+            j += 1
+        if not pwi_rows:
+            return False
+
+        # Find the LAST 'ATOMIC_POSITIONS (angstrom)' block in .pwo
+        with open(pwo_path, "r", encoding="utf-8", errors="replace") as fh:
+            pwo_lines = fh.readlines()
+        last_block: Optional[List[tuple[str, float, float, float]]] = None
+        idx = 0
+        n_pwo = len(pwo_lines)
+        while idx < n_pwo:
+            st = pwo_lines[idx].strip()
+            if st.upper().startswith("ATOMIC_POSITIONS") and "angstrom" in st.lower():
+                block: List[tuple[str, float, float, float]] = []
+                k = idx + 1
+                while k < n_pwo and len(block) < len(pwi_rows):
+                    r = pwo_lines[k].strip()
+                    if not r:
+                        break
+                    ps = r.split()
+                    if len(ps) < 4:
+                        break
+                    try:
+                        block.append((ps[0], float(ps[1]), float(ps[2]), float(ps[3])))
+                    except ValueError:
+                        break
+                    k += 1
+                if len(block) == len(pwi_rows) and all(
+                    block[m][0] == pwi_rows[m][1] for m in range(len(pwi_rows))
+                ):
+                    last_block = block
+                idx = k
+                continue
+            idx += 1
+
+        if not last_block:
+            return False
+
+        updated = list(pwi_lines)
+        for (line_idx, sym, flags), (_, x, y, z) in zip(pwi_rows, last_block):
+            updated[line_idx] = f"{sym} {x:.10f} {y:.10f} {z:.10f}{flags}\n"
+        with open(pwi_path, "w", encoding="utf-8") as fh:
+            fh.writelines(updated)
+        return True
+    except Exception:
+        return False
+
+
 def _verify_qe_job_output(
     out_path: str,
     pwi_path: Optional[str] = None,
@@ -2318,6 +2414,11 @@ def submit_and_monitor_job(
                     f"Existing output file {outputFile} is incomplete/unconverged ({stale_reason}); "
                     f"removing stale output before resubmission."
                 )
+                if _warm_restart_pwi_from_pwo(pwi_path, out_full):
+                    print(
+                        f"Warm-restarted {inputFile} using the last BFGS ATOMIC_POSITIONS "
+                        f"from incomplete {outputFile} (fixed-layer constraints preserved)."
+                    )
                 try:
                     os.remove(out_full)
                 except OSError:

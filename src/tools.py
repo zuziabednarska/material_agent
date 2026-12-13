@@ -630,8 +630,8 @@ def write_QE_script_w_ASE(
         )
     if ecutwfc <= 0:
         return f"Invalid ecutwfc={ecutwfc}: must be a positive number (typically 30-100 Ry)."
+    rho_mult = _infer_ecutrho_multiplier(list(pseudopotentials.values()), resolved_pseudo_dir)
     if ecutrho <= 0:
-        rho_mult = _infer_ecutrho_multiplier(list(pseudopotentials.values()), resolved_pseudo_dir)
         ecutrho = float(ecutwfc) * float(rho_mult)
     elif float(ecutrho) < 4.0 * float(ecutwfc):
         return (
@@ -640,6 +640,11 @@ def write_QE_script_w_ASE(
             "Did you omit the `ecutwfc` argument (which defaults to 50.0 Ry)? "
             "Please explicitly pass `ecutwfc` (and either omit `ecutrho` or set `ecutrho >= 4 * ecutwfc`)."
         )
+    elif rho_mult >= 8 and float(ecutrho) < float(rho_mult) * float(ecutwfc):
+        # Ultrasoft / PAW pseudopotentials require a denser augmentation charge grid
+        # (typically 8*ecutwfc) to prevent egg-box force noise and maintain consistent
+        # charge-density grids across convergence sweeps and adsorption relaxations.
+        ecutrho = float(ecutwfc) * float(rho_mult)
 
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
     DirOfInterests = WORKING_DIRECTORY.split('/')[-1]

@@ -2376,6 +2376,28 @@ def submit_and_monitor_job(
     if len(job_list) == 0:
         return "Resource suggestion not found, please use the add_resource_suggestion tool to add the resource suggestion."
 
+    # Guard against partial batch submissions where HPC_Agent registered fewer jobs in
+    # resource_suggestions.db than are currently pending in CANVAS['ready_to_run_job_list']
+    # (e.g. submitting 5/6 convergence jobs silently erased the 6th job from CANVAS).
+    existing_ready_jobs = CANVAS.canvas.get("ready_to_run_job_list") or []
+    finished_jobs_set = set(CANVAS.canvas.get("finished_job_list") or [])
+    missing_from_db = [
+        f
+        for f in existing_ready_jobs
+        if isinstance(f, str)
+        and f.strip()
+        and f not in resource_dict
+        and f not in finished_jobs_set
+        and os.path.isfile(os.path.join(WORKING_DIRECTORY, f))
+    ]
+    if missing_from_db:
+        return (
+            f"Incomplete resource suggestions: {len(missing_from_db)} pending job(s) in "
+            f"CANVAS['ready_to_run_job_list'] are missing from resource_suggestions.db: "
+            f"{missing_from_db}. Please call add_resource_suggestion for every missing file "
+            f"before calling submit_and_monitor_job so the complete batch runs together."
+        )
+
     CANVAS.write("ready_to_run_job_list", job_list.copy(), overwrite=True)
     wasJobList = deepcopy(job_list)
 

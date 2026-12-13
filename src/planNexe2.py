@@ -286,6 +286,10 @@ _OPTIMAL_CONVERGENCE_TASK_RE = re.compile(
     r"|\b(?:kspacing|ecutwfc)\b[^.\n]{0,60}\b(?:optimal|appropriate|converged)\b",
     re.IGNORECASE,
 )
+_ADSORPTION_ENERGY_TASK_RE = re.compile(
+    r"\b(?:adsor[bp]tion|binding|chemisorption)\s+energ(?:y|ies)\b",
+    re.IGNORECASE,
+)
 
 
 def _has_completed_vcrelax_output(working_dir: str) -> bool:
@@ -371,6 +375,16 @@ def _validate_supervisor_action(
                         "convert Ry to eV/meV or choose optimal convergence parameters manually from raw "
                         ".pwo files. Choose action_type='plan' and assign DFT_Agent to run "
                         "get_kspacing_ecutwfc on all finished convergence job indices first."
+                    )
+            if user_input and _ADSORPTION_ENERGY_TASK_RE.search(user_input):
+                ads_json_path = os.path.join(working_dir, "adsorption_energy.json")
+                if not os.path.isfile(ads_json_path):
+                    raise ValueError(
+                        "Grounding error: the user requested an adsorption energy calculation, "
+                        "but 'adsorption_energy.json' (produced by DFT_Agent's calculate_formation_E tool) "
+                        "does not exist in the working directory. Do NOT compute E_ads manually from raw "
+                        ".pwo files. Choose action_type='plan' and assign DFT_Agent to call "
+                        "calculate_formation_E on the converged slab, adsorbate, and slab+adsorbate jobs first."
                     )
             mentioned = _ARTIFACT_FILENAME_RE.findall(response_text)
             missing = []

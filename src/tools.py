@@ -701,17 +701,35 @@ def write_QE_script_w_ASE(
     is_slab = sum(1 for v in vacuum_axes if v) == 1
     calc_low = str(calculation).strip().lower()
 
+    # Detect metallic 2D slabs (majority of atoms are metallic elements, excluding
+    # non-metals/metalloids so semiconductor/oxide slabs like Si or TiO2 are untouched).
+    _non_metal_elements = {
+        "H", "He", "B", "C", "N", "O", "F", "Ne",
+        "Si", "P", "S", "Cl", "Ar",
+        "Ge", "As", "Se", "Br", "Kr",
+        "Sb", "Te", "I", "Xe", "At", "Rn",
+    }
+    symbols_all = atoms.get_chemical_symbols()
+    metal_count = sum(1 for s in symbols_all if s not in _non_metal_elements)
+    is_metallic_slab = is_slab and len(symbols_all) > 0 and (metal_count / len(symbols_all) >= 0.5)
+
     # Physically motivated QE stability defaults for 2D metallic slabs (1 vacuum axis):
+    #  - occupations='smearing' is mandatory for metallic slabs (occupations='fixed'
+    #    causes discrete 0<->2 Fermi-level occupancy jumps and non-converging SCF).
     #  - mixing_mode='local-TF' + mixing_beta=0.3 suppresses long-wavelength charge
     #    sloshing across the slab+vacuum cell (vs QE's aggressive plain/0.7 default).
     #  - nosym=True on slab relax/vc-relax prevents fatal 'checkallsym (1)' aborts
     #    when USPP/FFT force noise breaks exact hexagonal symmetry on BFGS step 1.
     # Caller-supplied keys in additional_input always take precedence.
+    effective_occupations = str(occupations).strip()
     effective_electron_maxstep = int(electron_maxstep)
     slab_defaults: Dict[str, Any] = {}
     additional_lower = {str(k).strip().lower() for k in additional_input.keys()}
     if is_slab:
-        if str(occupations).strip().lower() == "smearing":
+        if is_metallic_slab and effective_occupations.lower() == "fixed" and "occupations" not in additional_lower:
+            effective_occupations = "smearing"
+            slab_defaults["occupations"] = "smearing"
+        if effective_occupations.lower() == "smearing":
             if "mixing_mode" not in additional_lower:
                 slab_defaults["mixing_mode"] = "local-TF"
             if "mixing_beta" not in additional_lower:
@@ -733,7 +751,7 @@ def write_QE_script_w_ASE(
         'ntyp': ntyp,
         'ecutwfc': ecutwfc,
         'ecutrho': ecutrho,
-        'occupations': occupations,
+        'occupations': effective_occupations,
         'smearing': smearing,
         'degauss': degauss,
         'conv_thr': conv_thr,

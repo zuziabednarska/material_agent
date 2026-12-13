@@ -1885,6 +1885,67 @@ def _read_qe_pwo_diagnostic(out_path: str, max_chars: int = 260) -> str:
     return summary
 
 
+def _verify_qe_job_output(
+    out_path: str,
+    pwi_path: Optional[str] = None,
+) -> tuple[bool, Optional[float], str]:
+    """Verify that a Quantum ESPRESSO ``.pwo`` output represents a genuinely converged run.
+
+    Checks:
+      1. Output file exists and is non-empty.
+      2. No fatal QE error block (``Error in routine`` / ``convergence NOT achieved``).
+      3. ``JOB DONE.`` marker is present (rules out crashes, OOM, and SLURM timeouts).
+      4. For ``relax`` / ``vc-relax`` runs (detected from ``.pwi`` or ``.pwo``),
+         ``bfgs converged`` is present (prevents treating a post-SCF-1 BFGS crash
+         or max-step stop as a converged relaxation).
+      5. ASE can extract a finite potential energy from ``out_path``.
+    """
+    if not out_path or not os.path.isfile(out_path):
+        return False, None, "output file missing"
+    try:
+        with open(out_path, "r", errors="replace") as f:
+            pwo_text = f.read()
+    except OSError as exc:
+        return False, None, f"failed to read output file ({exc})"
+    if not pwo_text.strip():
+        return False, None, "output file is empty"
+
+    pwo_low = pwo_text.lower()
+    if "error in routine" in pwo_low or "convergence not achieved" in pwo_low:
+        return False, None, "QE reported a fatal error or SCF non-convergence"
+    if "job done." not in pwo_low:
+        return False, None, "missing 'JOB DONE.' (job crashed, timed out, or was cancelled)"
+
+    is_relax = "bfgs geometry optimization" in pwo_low
+    if not is_relax and pwi_path and os.path.isfile(pwi_path):
+        try:
+            with open(pwi_path, "r", errors="replace") as f:
+                pwi_text = f.read()
+            m_calc = re.search(
+                r"calculation\s*=\s*['\"]?([A-Za-z0-9_-]+)['\"]?",
+                pwi_text,
+                re.IGNORECASE,
+            )
+            if m_calc and m_calc.group(1).lower() in {"relax", "vc-relax"}:
+                is_relax = True
+        except OSError:
+            pass
+
+    if is_relax and "bfgs converged" not in pwo_low:
+        return False, None, "BFGS geometry optimization did NOT converge (missing 'bfgs converged')"
+
+    try:
+        tmp = read(out_path)
+        energy = float(tmp.get_potential_energy())
+    except Exception as exc:
+        exc_msg = str(exc).strip() or type(exc).__name__
+        return False, None, exc_msg
+
+    if not np.isfinite(energy):
+        return False, None, f"non-finite energy ({energy})"
+    return True, energy, ""
+
+
 def _format_failed_job_diagnostics(
     failed_entries: list[tuple[str, str, str, str]],
 ) -> str:
@@ -2046,36 +2107,47 @@ def submit_and_monitor_job(
         print("waiting for filesystem sync...")
         time.sleep(min(5, poll_interval))
 
-    # Reset resource_suggestions.db and update CANVAS job lists
-    # Note: finished_job_list is read-only in CANVAS.write() (to prevent LLM tampering),
-    # so we update CANVAS.canvas directly and persist via the subsequent CANVAS.write().
-    finishedJobs = list(CANVAS.canvas.get("finished_job_list", []))
-    for j in wasJobList:
-        if j not in finishedJobs:
-            finishedJobs.append(j)
-    CANVAS.canvas["finished_job_list"] = finishedJobs
-    CANVAS.write("ready_to_run_job_list", [], overwrite=True)
+    # Reset resource_suggestions.db; only truly converged jobs are appended to
+    # finished_job_list below, and both lists are persisted via CANVAS.write().
     if os.path.exists(db_file):
         os.remove(db_file)
     initialize_database(db_file)
 
+    slurm_error_names = set(slurm_error_jobs.values())
     failed_entries: list[tuple[str, str, str, str]] = []
     notConvergedJobs = []
+    succeededJobs = []
     numberOfSucc = 0
     for job in job_list:
         out_name = resource_dict[job]["outputFilename"] or f"{job}.pwo"
         out_path = os.path.join(WORKING_DIRECTORY, out_name)
-        try:
-            tmp = read(out_path)
-            energy = tmp.get_potential_energy()
-            print(f"Job {job} finished successfully (energy={energy:.6f} eV)")
-            numberOfSucc += 1
-        except Exception as exc:
+        pwi_path = os.path.join(WORKING_DIRECTORY, job)
+        if job in slurm_error_names:
             notConvergedJobs.append(job)
-            exc_msg = str(exc).strip() or type(exc).__name__
             pwo_diag = _read_qe_pwo_diagnostic(out_path)
             err_tail = _read_stderr_tail(WORKING_DIRECTORY, job)
-            failed_entries.append((job, exc_msg, pwo_diag, err_tail))
+            failed_entries.append((job, "SLURM reported non-zero/error exit state", pwo_diag, err_tail))
+            continue
+
+        ok, energy, reason = _verify_qe_job_output(out_path, pwi_path)
+        if ok and energy is not None:
+            print(f"Job {job} finished successfully (energy={energy:.6f} eV)")
+            numberOfSucc += 1
+            succeededJobs.append(job)
+        else:
+            notConvergedJobs.append(job)
+            pwo_diag = _read_qe_pwo_diagnostic(out_path)
+            err_tail = _read_stderr_tail(WORKING_DIRECTORY, job)
+            failed_entries.append((job, reason, pwo_diag, err_tail))
+
+    # Note: finished_job_list is read-only in CANVAS.write() (to prevent LLM tampering),
+    # so we update CANVAS.canvas directly and persist via the subsequent CANVAS.write().
+    finishedJobs = list(CANVAS.canvas.get("finished_job_list", []))
+    for j in succeededJobs:
+        if j not in finishedJobs:
+            finishedJobs.append(j)
+    CANVAS.canvas["finished_job_list"] = finishedJobs
+    CANVAS.write("ready_to_run_job_list", [], overwrite=True)
 
     diag = _format_failed_job_diagnostics(failed_entries) if failed_entries else ""
     if slurm_error_jobs:

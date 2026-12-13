@@ -1936,7 +1936,51 @@ def add_resource_suggestion(
     )
 
 
-_ACTIVE_PYSQA_STATES = {"pending", "running", "queued", "refresh"}
+_ACTIVE_PYSQA_STATES = {
+    "pending", "running", "queued", "refresh",
+    "configuring", "completing", "submitted", "suspending",
+}
+
+
+def _query_slurm_active_ids(job_ids: List[int]) -> Optional[set[int]]:
+    """Query ``squeue`` directly as a ground-truth fallback for active SLURM job IDs.
+
+    Returns a set of still-active job IDs if ``squeue`` is available and succeeds,
+    or ``None`` if ``squeue`` is unavailable or fails transiently.
+    """
+    if not job_ids:
+        return set()
+    try:
+        import subprocess
+        id_arg = ",".join(str(int(jid)) for jid in job_ids)
+        proc = subprocess.run(
+            ["squeue", "-h", "-j", id_arg, "-o", "%i %t"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode != 0:
+            # squeue exits non-zero if all requested jobs have already left the queue
+            # ("Invalid job id specified"), which means 0 active jobs.
+            stderr_low = (proc.stderr or "").lower()
+            if "invalid job id" in stderr_low:
+                return set()
+            return None
+        active: set[int] = set()
+        for line in (proc.stdout or "").splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2:
+                try:
+                    jid = int(parts[0].split("_")[0])
+                except ValueError:
+                    continue
+                st = parts[1].upper()
+                if st in {"PD", "R", "CF", "CG", "S", "RQ", "RS", "SI", "SO", "ST"}:
+                    active.add(jid)
+        return active
+    except Exception:
+        return None
 
 
 def _read_stderr_tail(working_directory: str, input_file: str, max_chars: int = 240) -> str:
@@ -2163,9 +2207,22 @@ def submit_and_monitor_job(
         print(f"Generating batch script for {inputFile}...")
 
         outputFile = resource_dict[inputFile]["outputFilename"]
-        if outputFile and os.path.exists(os.path.join(WORKING_DIRECTORY, outputFile)):
-            print(f"Output file {outputFile} already exists, skipping resubmission.")
-            continue
+        pwi_path = os.path.join(WORKING_DIRECTORY, inputFile)
+        if outputFile:
+            out_full = os.path.join(WORKING_DIRECTORY, outputFile)
+            if os.path.exists(out_full):
+                already_ok, _, stale_reason = _verify_qe_job_output(out_full, pwi_path)
+                if already_ok:
+                    print(f"Output file {outputFile} already converged (JOB DONE.), skipping resubmission.")
+                    continue
+                print(
+                    f"Existing output file {outputFile} is incomplete/unconverged ({stale_reason}); "
+                    f"removing stale output before resubmission."
+                )
+                try:
+                    os.remove(out_full)
+                except OSError:
+                    pass
 
         safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(inputFile)[0])[:24] or "job"
         try:
@@ -2198,7 +2255,12 @@ def submit_and_monitor_job(
         time.sleep(0.5)
 
     if queueIDList:
+        # Give slurmctld a short startup buffer before the first queue poll so
+        # newly submitted jobs are visible in squeue.
+        time.sleep(min(3, poll_interval))
         prevCount = len(queueIDList)
+        consecutive_empty_polls = 0
+        required_empty_polls = 3
         while True:
             active_jobs = []
             for queueID in queueIDList:
@@ -2209,14 +2271,35 @@ def submit_and_monitor_job(
                 elif norm_status == "error":
                     slurm_error_jobs[queueID] = job_id_to_file[queueID]
 
+            # Ground-truth fallback via squeue whenever pysqa reports 0 active jobs:
+            # prevents premature exit caused by pysqa/SLURM visibility lag or transient errors.
+            if not active_jobs:
+                direct_active = _query_slurm_active_ids(queueIDList)
+                if direct_active is None:
+                    # Transient squeue failure — do not treat as finished yet.
+                    consecutive_empty_polls = 0
+                    print("squeue status temporarily unavailable; retrying poll...", flush=True)
+                    time.sleep(poll_interval)
+                    continue
+                if direct_active:
+                    active_jobs = [(jid, "slurm-active") for jid in sorted(direct_active)]
+
             count = len(active_jobs)
             if count > 0:
+                consecutive_empty_polls = 0
                 status_str = ", ".join(f"{jid}({st})" for jid, st in active_jobs)
                 print(f"waiting for {status_str} to finish", flush=True)
+            else:
+                consecutive_empty_polls += 1
+                if consecutive_empty_polls >= required_empty_polls:
+                    break
+                print(
+                    f"SLURM queue empty check {consecutive_empty_polls}/{required_empty_polls}; "
+                    f"confirming job completion...",
+                    flush=True,
+                )
             if count < prevCount:
                 prevCount = count
-            if count == 0:
-                break
             time.sleep(poll_interval)
 
         print("All jobs in job_list have finished in SLURM.")

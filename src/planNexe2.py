@@ -544,6 +544,22 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             f"\n[ALERT: ready_to_run_job_list has {len(pending_jobs)} UNEXECUTED job(s): {pending_jobs}. "
             "You MUST delegate to HPC_Agent to submit & monitor them before reading their outputs or finishing!]"
         )
+    conv_jobs_map = CANVAS.canvas.get("jobs_K_and_ecut") or {}
+    finished_jobs_list = list(CANVAS.canvas.get("finished_job_list") or [])
+    if (
+        isinstance(conv_jobs_map, dict)
+        and len(conv_jobs_map) >= 2
+        and not CANVAS.canvas.get("optimal_convergence_params")
+        and all(j in finished_jobs_list for j in conv_jobs_map.keys())
+    ):
+        conv_indices = [finished_jobs_list.index(j) for j in conv_jobs_map.keys()]
+        canvas_state += (
+            f"\n[ALERT: All {len(conv_jobs_map)} convergence-test jobs have completed "
+            f"(finished_job_list indices {conv_indices}), but optimal_convergence_params has NOT "
+            "been determined yet! Your next step MUST delegate to DFT_Agent to call "
+            f"get_kspacing_ecutwfc(jobFileIdx={conv_indices}, threshold=1.0) BEFORE generating "
+            "any production relaxation or EOS inputs.]"
+        )
     working_dir_files = list_working_dir_files(var.my_WORKING_DIRECTORY)
     inspected_sections: List[str] = []
     seen_files = set()

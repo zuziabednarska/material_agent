@@ -606,6 +606,28 @@ def write_QE_script_w_ASE(
 
     if not disk_io or disk_io == 'auto':
         disk_io = 'none' if (calculation == 'scf' and restart_mode == 'from_scratch') else 'low'
+
+    # If a convergence sweep has already finished on CANVAS but get_kspacing_ecutwfc
+    # has not yet been called, block writing production relax inputs until the
+    # optimal (kspacing, ecutwfc) are extracted so production runs don't blindly
+    # default to the most expensive sweep corner (e.g. kspacing=0.1 / 85 k-pts).
+    calc_low_pre = str(calculation).strip().lower()
+    conv_jobs_map = CANVAS.canvas.get("jobs_K_and_ecut") or {}
+    finished_jobs_list = list(CANVAS.canvas.get("finished_job_list") or [])
+    if (
+        calc_low_pre in {"relax", "vc-relax"}
+        and isinstance(conv_jobs_map, dict)
+        and len(conv_jobs_map) >= 2
+        and not CANVAS.canvas.get("optimal_convergence_params")
+        and all(j in finished_jobs_list for j in conv_jobs_map.keys())
+    ):
+        conv_indices = [finished_jobs_list.index(j) for j in conv_jobs_map.keys()]
+        return (
+            f"Convergence test jobs have already finished (finished_job_list indices {conv_indices}), "
+            f"but optimal_convergence_params has not been computed yet. Please call "
+            f"get_kspacing_ecutwfc(jobFileIdx={conv_indices}, threshold=1.0) first to determine "
+            f"the converged kspacing and ecutwfc before writing '{filename}'."
+        )
     if ecutwfc <= 0:
         return f"Invalid ecutwfc={ecutwfc}: must be a positive number (typically 30-100 Ry)."
     if ecutrho <= 0:

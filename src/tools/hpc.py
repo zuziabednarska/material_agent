@@ -1,0 +1,811 @@
+"""HPC / SLURM input inspection, resource sizing, and ``pysqa`` job execution tools.
+
+Bound to ``HPC_Agent`` in :mod:`src.agent_workflow.graph`.
+"""
+
+import json
+import os
+import re
+import sqlite3
+import time
+from copy import deepcopy
+from typing import Annotated, Dict, List, Optional
+
+import numpy as np
+from ase.io import read
+from langchain_core.tools import tool
+from pysqa import QueueAdapter
+
+from src import var
+from src.myCANVAS import CANVAS
+from src.utils.hpc import (
+    add_to_database,
+    create_pysqa_prerequisites,
+    get_hpc_config,
+    initialize_database,
+)
+from src.utils.workspace import read_working_file
+
+
+@tool
+def read_job_input_file(
+    filename: Annotated[str, "Filename of a DFT input script inside the working directory (e.g., 'Li_bcc.pwi')"]
+) -> str:
+    """Read a DFT input file from the working directory (read-only) and summarize atom count for resource estimation."""
+    WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
+    content = read_working_file(filename, working_dir=WORKING_DIRECTORY, max_chars=4000)
+    if content.startswith("Error:"):
+        return content
+
+    summary_prefix = ""
+    clean_name = os.path.basename((filename or "").strip())
+    full_path = os.path.join(WORKING_DIRECTORY, clean_name)
+    if clean_name.endswith(".pwi") and os.path.isfile(full_path):
+        try:
+            atoms = read(full_path, format="espresso-in")
+            nat = len(atoms)
+            ntyp = len(set(atoms.get_chemical_symbols()))
+            vol = float(atoms.get_volume())
+            calc_match = re.search(
+                r"\bcalculation\s*=\s*['\"]?([a-zA-Z0-9_-]+)['\"]?",
+                content,
+                flags=re.IGNORECASE,
+            )
+            calc_type = calc_match.group(1).lower() if calc_match else "scf"
+            ecutwfc_match = re.search(
+                r"\becutwfc\s*=\s*([0-9]+(?:\.[0-9]*)?)",
+                content,
+                flags=re.IGNORECASE,
+            )
+            ecutrho_match = re.search(
+                r"\becutrho\s*=\s*([0-9]+(?:\.[0-9]*)?)",
+                content,
+                flags=re.IGNORECASE,
+            )
+            parts = [
+                f"formula={atoms.get_chemical_formula()}",
+                f"nat={nat}",
+                f"ntyp={ntyp}",
+                f"calculation={calc_type}",
+                f"cell_volume_A3={vol:.1f}",
+            ]
+            if ecutwfc_match:
+                parts.append(f"ecutwfc={ecutwfc_match.group(1)}")
+            if ecutrho_match:
+                parts.append(f"ecutrho={ecutrho_match.group(1)}")
+            summary_prefix = f"[Parsed QE summary: {', '.join(parts)}]\n"
+            if vol >= 1000.0:
+                summary_prefix += (
+                    f"[RAM hint: large cell volume ({vol:.1f} A^3) needs significant FFT-grid memory; "
+                    "allocate at least half-node to full-node cores rather than 2 cores so per-CPU memory suffices.]\n"
+                )
+        except Exception:
+            summary_prefix = ""
+
+    return f"{summary_prefix}{content}"
+
+
+@tool
+def add_resource_suggestion(
+    qeInputFileName: Annotated[str, "Filename of the DFT input script in the working directory (e.g., 'Li_bcc.pwi')"],
+    partition: Annotated[str, "SLURM partition name matching the configured cluster (e.g., 'topola')"],
+    nnodes: Annotated[int, "Number of compute nodes to request (positive integer)"],
+    ntasks: Annotated[int, "Total number of MPI tasks/cores to request (positive integer within cluster node limits)"],
+    runtime: Annotated[int, "Wall-time limit for the job in minutes (positive integer, e.g., 60)"],
+    submissionScript: Annotated[str, "Shell commands to run the calculation (do NOT include #SBATCH headers). Must write output to <qeInputFileName>.pwo."],
+    outputFilename: Annotated[str, "Expected output filename, e.g., '<qeInputFileName>.pwo'"],
+) -> Annotated[str, "Confirmation of saved resource suggestion or validation error message"]:
+    """Validate and save per-job SLURM resource suggestions and execution script into resource_suggestions.db in WORKING_DIRECTORY.
+
+    Do not include #SBATCH directives in submissionScript (they are generated automatically from cluster configuration).
+    For Quantum ESPRESSO (.pwi) jobs, outputFilename must be '<qeInputFileName>.pwo'.
+    """
+    WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
+    hpc_cfg = get_hpc_config()
+
+    clean_input = os.path.basename((qeInputFileName or "").strip())
+    if not clean_input:
+        return "Invalid qeInputFileName: empty filename provided."
+
+    input_path = os.path.join(WORKING_DIRECTORY, clean_input)
+    if not os.path.isfile(input_path):
+        available = sorted(
+            f for f in os.listdir(WORKING_DIRECTORY)
+            if os.path.isfile(os.path.join(WORKING_DIRECTORY, f)) and f.endswith(".pwi")
+        ) if os.path.isdir(WORKING_DIRECTORY) else []
+        return (
+            f"Input file '{clean_input}' not found in working directory. "
+            f"Available .pwi files: {available}. Check CANVAS and supply an existing filename."
+        )
+
+    clean_partition = (partition or "").strip() or hpc_cfg["partition"]
+    expected_partition = hpc_cfg["partition"]
+    if clean_partition != expected_partition:
+        return (
+            f"Invalid partition '{clean_partition}': configured cluster '{hpc_cfg['cluster_name']}' "
+            f"uses partition '{expected_partition}'. Please call add_resource_suggestion with "
+            f"partition='{expected_partition}'."
+        )
+
+    if isinstance(nnodes, bool) or not isinstance(nnodes, int) or nnodes < 1:
+        return f"Invalid nnodes={nnodes}: must be a positive integer."
+    if nnodes > hpc_cfg["max_nodes"]:
+        return (
+            f"Invalid nnodes={nnodes}: exceeds configured HPC_MAX_NODES={hpc_cfg['max_nodes']} "
+            f"for cluster '{hpc_cfg['cluster_name']}'."
+        )
+
+    max_allowed_tasks = nnodes * hpc_cfg["max_cores_per_node"]
+    if isinstance(ntasks, bool) or not isinstance(ntasks, int) or ntasks < 1:
+        return f"Invalid ntasks={ntasks}: must be a positive integer."
+    if ntasks > max_allowed_tasks:
+        return (
+            f"Invalid ntasks={ntasks}: exceeds {max_allowed_tasks} cores "
+            f"({nnodes} node(s) x {hpc_cfg['max_cores_per_node']} cores/node on '{hpc_cfg['cluster_name']}')."
+        )
+
+    try:
+        runtime_min = int(str(runtime).strip())
+    except (TypeError, ValueError):
+        return f"Invalid runtime={runtime!r}: must be a positive integer number of minutes (e.g., 60)."
+    if runtime_min < 1 or runtime_min > hpc_cfg["max_runtime_minutes"]:
+        return (
+            f"Invalid runtime={runtime_min} min: must be between 1 and "
+            f"{hpc_cfg['max_runtime_minutes']} minutes ({hpc_cfg['max_walltime_hours']} h)."
+        )
+
+    clean_script = (submissionScript or "").strip()
+    if not clean_script:
+        return "Invalid submissionScript: script body cannot be empty."
+
+    if any(line.lstrip().startswith("#SBATCH") for line in clean_script.splitlines()):
+        return (
+            "Invalid submissionScript: do NOT include '#SBATCH' directives in submissionScript. "
+            "SLURM headers are added automatically from cluster configuration."
+        )
+
+    qe_load_cmd = hpc_cfg["qe_load_cmd"]
+    mpi_cmd = hpc_cfg["mpi_cmd"]
+    if "spack load" in clean_script.lower() and "spack" not in qe_load_cmd.lower():
+        return (
+            f"Invalid submissionScript: 'spack load' is not configured for cluster '{hpc_cfg['cluster_name']}'. "
+            f"Use '{qe_load_cmd}' and launch Quantum ESPRESSO with '{mpi_cmd} pw.x -i {clean_input} > {clean_input}.pwo'."
+        )
+
+    clean_output = os.path.basename((outputFilename or "").strip())
+    if clean_input.endswith(".pwi"):
+        expected_output = f"{clean_input}.pwo"
+        if not clean_output:
+            clean_output = expected_output
+        elif clean_output != expected_output:
+            return (
+                f"Invalid outputFilename '{clean_output}': for Quantum ESPRESSO input '{clean_input}', "
+                f"outputFilename must be '{expected_output}'."
+            )
+        if "pw.x" not in clean_script:
+            return (
+                f"Invalid submissionScript: Quantum ESPRESSO input '{clean_input}' must invoke 'pw.x' "
+                f"(e.g., '{mpi_cmd} pw.x -i {clean_input} > {expected_output}')."
+            )
+        if clean_input not in clean_script or expected_output not in clean_script:
+            return (
+                f"Invalid submissionScript: script must read '{clean_input}' and redirect output to '{expected_output}' "
+                f"(e.g., '{mpi_cmd} pw.x -i {clean_input} > {expected_output}')."
+            )
+
+    # Programmatic SLURM resource safety floors for Quantum ESPRESSO inputs:
+    # prevents OOM on large vacuum boxes (e.g. CO in 8460 A^3 box) and prevents
+    # under-sized cores or 60-min timeouts on multi-step slab relaxations.
+    effective_ntasks = ntasks
+    effective_runtime = runtime_min
+    floor_notes: List[str] = []
+    if clean_input.endswith(".pwi"):
+        try:
+            with open(input_path, "r", encoding="utf-8", errors="replace") as fh:
+                pwi_txt = fh.read()
+            m_calc = re.search(
+                r"calculation\s*=\s*['\"]?([A-Za-z0-9_-]+)['\"]?",
+                pwi_txt,
+                re.IGNORECASE,
+            )
+            calc_type = m_calc.group(1).lower() if m_calc else "scf"
+            atoms_in = read(input_path, format="espresso-in")
+            nat_in = len(atoms_in)
+            vol_in = float(atoms_in.get_volume()) if atoms_in.cell is not None else 0.0
+            full_node = min(max_allowed_tasks, int(hpc_cfg["max_cores_per_node"]))
+            half_node = min(max_allowed_tasks, max(2, int(hpc_cfg["max_cores_per_node"]) // 2))
+            if vol_in >= 1000.0 and effective_ntasks < half_node:
+                effective_ntasks = half_node
+                floor_notes.append(f"ntasks raised to {effective_ntasks} for RAM safety (V={vol_in:.0f} A^3)")
+            if nat_in >= 8 and effective_ntasks < full_node:
+                effective_ntasks = full_node
+                floor_notes.append(f"ntasks raised to full node {effective_ntasks} (nat={nat_in})")
+            min_relax_rt = min(300, int(hpc_cfg["max_runtime_minutes"]))
+            if nat_in >= 8 and calc_type in {"relax", "vc-relax"} and effective_runtime < min_relax_rt:
+                effective_runtime = min_relax_rt
+                floor_notes.append(f"runtime raised to {effective_runtime} min for slab {calc_type}")
+        except Exception:
+            pass
+
+    new_resource_dict = {
+        clean_input: {
+            "partition": clean_partition,
+            "nnodes": nnodes,
+            "ntasks": effective_ntasks,
+            "runtime": effective_runtime,
+            "submissionScript": clean_script,
+            "outputFilename": clean_output,
+        }
+    }
+
+    db_file = os.path.join(WORKING_DIRECTORY, "resource_suggestions.db")
+    if not os.path.exists(db_file):
+        initialize_database(db_file)
+
+    add_to_database(new_resource_dict, db_file)
+
+    floor_str = f"; safety floor applied: {', '.join(floor_notes)}" if floor_notes else ""
+    return (
+        f"Resource suggestion for {clean_input} saved successfully "
+        f"(cluster={hpc_cfg['cluster_name']}, partition={clean_partition}, "
+        f"nnodes={nnodes}, ntasks={effective_ntasks}, runtime={effective_runtime} min, "
+        f"outputFilename={clean_output}{floor_str})"
+    )
+
+
+_ACTIVE_PYSQA_STATES = {
+    "pending", "running", "queued", "refresh",
+    "configuring", "completing", "submitted", "suspending",
+}
+
+
+def _query_slurm_active_ids(job_ids: List[int]) -> Optional[set[int]]:
+    """Query ``squeue`` directly as a ground-truth fallback for active SLURM job IDs.
+
+    Returns a set of still-active job IDs if ``squeue`` is available and succeeds,
+    or ``None`` if ``squeue`` is unavailable or fails transiently.
+    """
+    if not job_ids:
+        return set()
+    try:
+        import subprocess
+        id_arg = ",".join(str(int(jid)) for jid in job_ids)
+        proc = subprocess.run(
+            ["squeue", "-h", "-j", id_arg, "-o", "%i %t"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        if proc.returncode != 0:
+            # squeue exits non-zero if all requested jobs have already left the queue
+            # ("Invalid job id specified"), which means 0 active jobs.
+            stderr_low = (proc.stderr or "").lower()
+            if "invalid job id" in stderr_low:
+                return set()
+            return None
+        active: set[int] = set()
+        for line in (proc.stdout or "").splitlines():
+            parts = line.strip().split()
+            if len(parts) >= 2:
+                try:
+                    jid = int(parts[0].split("_")[0])
+                except ValueError:
+                    continue
+                st = parts[1].upper()
+                if st in {"PD", "R", "CF", "CG", "S", "RQ", "RS", "SI", "SO", "ST"}:
+                    active.add(jid)
+        return active
+    except Exception:
+        return None
+
+
+def _read_stderr_tail(working_directory: str, input_file: str, max_chars: int = 240) -> str:
+    """Return a short tail snippet of `<input_file>.err` if present and non-empty."""
+    err_path = os.path.join(working_directory, f"{input_file}.err")
+    if not os.path.isfile(err_path):
+        return ""
+    try:
+        with open(err_path, "r", errors="replace") as f:
+            text = f.read().strip()
+        if not text:
+            return ""
+        return text[-max_chars:] if len(text) > max_chars else text
+    except OSError:
+        return ""
+
+
+def _read_qe_pwo_diagnostic(out_path: str, max_chars: int = 260) -> str:
+    """Extract concise Quantum ESPRESSO error/warning diagnostics from a ``.pwo`` file."""
+    if not out_path or not os.path.isfile(out_path):
+        return "output file missing"
+    try:
+        with open(out_path, "r", errors="replace") as f:
+            lines = f.readlines()
+    except OSError:
+        return ""
+    if not lines:
+        return "output file is empty"
+
+    highlights: List[str] = []
+    i = 0
+    while i < len(lines):
+        stripped = lines[i].strip()
+        low = stripped.lower()
+        if "error in routine" in low or "from " in low and ": error #" in low:
+            block = [stripped]
+            for j in range(i + 1, min(len(lines), i + 3)):
+                nxt = lines[j].strip()
+                if nxt and not set(nxt) <= {"%"}:
+                    block.append(nxt)
+            highlights.append(" | ".join(block))
+            i += 2
+            continue
+        if (
+            "convergence not achieved" in low
+            or "warning: integrated charge" in low
+            or "stopping ..." in low
+        ):
+            highlights.append(stripped)
+        i += 1
+
+    if highlights:
+        # Preserve order, deduplicate, prefer the last relevant diagnostics
+        dedup = list(dict.fromkeys(highlights))
+        summary = "; ".join(dedup)
+    else:
+        tail = [ln.strip() for ln in lines[-5:] if ln.strip()]
+        summary = " | ".join(tail)
+
+    if len(summary) > max_chars:
+        return summary[-max_chars:]
+    return summary
+
+
+def _warm_restart_pwi_from_pwo(pwi_path: str, pwo_path: str) -> bool:
+    """Update ``ATOMIC_POSITIONS`` in a ``relax`` ``.pwi`` from the last BFGS step of a timed-out ``.pwo``.
+
+    Preserves all fixed-layer flags (``0 0 0``) from the original ``.pwi`` and
+    only rewrites when element counts, element order, and units (``angstrom``)
+    match exactly. Returns ``True`` if coordinates were updated.
+    """
+    if not (pwi_path and pwo_path and os.path.isfile(pwi_path) and os.path.isfile(pwo_path)):
+        return False
+    try:
+        with open(pwi_path, "r", encoding="utf-8", errors="replace") as fh:
+            pwi_lines = fh.readlines()
+        pwi_text = "".join(pwi_lines)
+        m_calc = re.search(
+            r"calculation\s*=\s*['\"]?([A-Za-z0-9_-]+)['\"]?",
+            pwi_text,
+            re.IGNORECASE,
+        )
+        if not m_calc or m_calc.group(1).lower() != "relax":
+            return False
+
+        # Locate ATOMIC_POSITIONS block in .pwi
+        pwi_start = None
+        pwi_unit = ""
+        for idx, line in enumerate(pwi_lines):
+            stripped = line.strip()
+            if stripped.upper().startswith("ATOMIC_POSITIONS"):
+                pwi_start = idx
+                pwi_unit = stripped.lower()
+                break
+        if pwi_start is None or "angstrom" not in pwi_unit:
+            return False
+
+        pwi_rows: List[tuple[int, str, str]] = []
+        j = pwi_start + 1
+        while j < len(pwi_lines):
+            row = pwi_lines[j].strip()
+            if not row:
+                break
+            parts = row.split()
+            if len(parts) < 4:
+                break
+            try:
+                float(parts[1]); float(parts[2]); float(parts[3])
+            except ValueError:
+                break
+            flags = ("   " + " ".join(parts[4:])) if len(parts) > 4 else ""
+            pwi_rows.append((j, parts[0], flags))
+            j += 1
+        if not pwi_rows:
+            return False
+
+        # Find the LAST 'ATOMIC_POSITIONS (angstrom)' block in .pwo
+        with open(pwo_path, "r", encoding="utf-8", errors="replace") as fh:
+            pwo_lines = fh.readlines()
+        last_block: Optional[List[tuple[str, float, float, float]]] = None
+        idx = 0
+        n_pwo = len(pwo_lines)
+        while idx < n_pwo:
+            st = pwo_lines[idx].strip()
+            if st.upper().startswith("ATOMIC_POSITIONS") and "angstrom" in st.lower():
+                block: List[tuple[str, float, float, float]] = []
+                k = idx + 1
+                while k < n_pwo and len(block) < len(pwi_rows):
+                    r = pwo_lines[k].strip()
+                    if not r:
+                        break
+                    ps = r.split()
+                    if len(ps) < 4:
+                        break
+                    try:
+                        block.append((ps[0], float(ps[1]), float(ps[2]), float(ps[3])))
+                    except ValueError:
+                        break
+                    k += 1
+                if len(block) == len(pwi_rows) and all(
+                    block[m][0] == pwi_rows[m][1] for m in range(len(pwi_rows))
+                ):
+                    last_block = block
+                idx = k
+                continue
+            idx += 1
+
+        if not last_block:
+            return False
+
+        updated = list(pwi_lines)
+        for (line_idx, sym, flags), (_, x, y, z) in zip(pwi_rows, last_block):
+            updated[line_idx] = f"{sym} {x:.10f} {y:.10f} {z:.10f}{flags}\n"
+        with open(pwi_path, "w", encoding="utf-8") as fh:
+            fh.writelines(updated)
+        return True
+    except Exception:
+        return False
+
+
+def _verify_qe_job_output(
+    out_path: str,
+    pwi_path: Optional[str] = None,
+) -> tuple[bool, Optional[float], str]:
+    """Verify that a Quantum ESPRESSO ``.pwo`` output represents a genuinely converged run.
+
+    Checks:
+      1. Output file exists and is non-empty.
+      2. No fatal QE error block (``Error in routine`` / ``convergence NOT achieved``).
+      3. ``JOB DONE.`` marker is present (rules out crashes, OOM, and SLURM timeouts).
+      4. For ``relax`` / ``vc-relax`` runs (detected from ``.pwi`` or ``.pwo``),
+         ``bfgs converged`` is present (prevents treating a post-SCF-1 BFGS crash
+         or max-step stop as a converged relaxation).
+      5. ASE can extract a finite potential energy from ``out_path``.
+    """
+    if not out_path or not os.path.isfile(out_path):
+        return False, None, "output file missing"
+    try:
+        with open(out_path, "r", errors="replace") as f:
+            pwo_text = f.read()
+    except OSError as exc:
+        return False, None, f"failed to read output file ({exc})"
+    if not pwo_text.strip():
+        return False, None, "output file is empty"
+
+    pwo_low = pwo_text.lower()
+    if "error in routine" in pwo_low or "convergence not achieved" in pwo_low:
+        return False, None, "QE reported a fatal error or SCF non-convergence"
+    if "job done." not in pwo_low:
+        return False, None, "missing 'JOB DONE.' (job crashed, timed out, or was cancelled)"
+
+    is_relax = "bfgs geometry optimization" in pwo_low
+    if not is_relax and pwi_path and os.path.isfile(pwi_path):
+        try:
+            with open(pwi_path, "r", errors="replace") as f:
+                pwi_text = f.read()
+            m_calc = re.search(
+                r"calculation\s*=\s*['\"]?([A-Za-z0-9_-]+)['\"]?",
+                pwi_text,
+                re.IGNORECASE,
+            )
+            if m_calc and m_calc.group(1).lower() in {"relax", "vc-relax"}:
+                is_relax = True
+        except OSError:
+            pass
+
+    if is_relax and "bfgs converged" not in pwo_low:
+        return False, None, "BFGS geometry optimization did NOT converge (missing 'bfgs converged')"
+
+    try:
+        tmp = read(out_path)
+        energy = float(tmp.get_potential_energy())
+    except Exception as exc:
+        exc_msg = str(exc).strip() or type(exc).__name__
+        return False, None, exc_msg
+
+    if not np.isfinite(energy):
+        return False, None, f"non-finite energy ({energy})"
+    return True, energy, ""
+
+
+def _format_failed_job_diagnostics(
+    failed_entries: list[tuple[str, str, str, str]],
+) -> str:
+    """Group failed jobs with identical ``(exc_msg, pwo_diag)`` diagnostics concisely.
+
+    When a Quantum ESPRESSO ``.pwo`` diagnostic is available, noisy SLURM
+    ``srun`` abort stderr is omitted to avoid flooding agent prompts with
+    repetitive tokens.
+    """
+    if not failed_entries:
+        return "no converged energy found"
+
+    grouped: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for job, exc_msg, pwo_diag, err_tail in failed_entries:
+        key = (exc_msg, pwo_diag)
+        grouped.setdefault(key, []).append((job, err_tail))
+
+    parts = []
+    for (exc_msg, pwo_diag), items in grouped.items():
+        jobs = [j for j, _ in items]
+        if len(jobs) == 1:
+            header = f"{jobs[0]} ({exc_msg})"
+        else:
+            header = f"{len(jobs)} jobs [{', '.join(jobs)}] ({exc_msg})"
+        if pwo_diag:
+            parts.append(f"{header} [pwo: {pwo_diag}]")
+        else:
+            first_err = next((e for _, e in items if e), "")
+            if first_err:
+                parts.append(f"{header} [stderr: {first_err}]")
+            else:
+                parts.append(header)
+    return "; ".join(parts)
+
+
+@tool
+def submit_and_monitor_job(
+    jobType: Annotated[str, "The type of job to be submitted, e.g. DFT, LAMMPS"]
+) -> str:
+    '''
+    Submit jobs in the job list to supercomputer, return the location of the output file once the job is done. Do not call this tool until you added the resource suggestion.
+    '''
+    WORKING_DIRECTORY = os.path.abspath(var.my_WORKING_DIRECTORY)
+    hpc_cfg = get_hpc_config()
+    poll_interval = max(1, int(hpc_cfg["poll_interval_seconds"]))
+
+    db_file = os.path.join(WORKING_DIRECTORY, "resource_suggestions.db")
+    if not os.path.exists(db_file):
+        return "Resource suggestion file not found, please use the add_resource_suggestion tool to add the resource suggestion"
+
+    job_list = []
+    conn = sqlite3.connect(db_file)
+    cursor = conn.cursor()
+    cursor.execute("SELECT * FROM resources")
+    rows = cursor.fetchall()
+    conn.close()
+
+    resource_dict = {}
+    for row in rows:
+        filename, partition, nnodes, ntasks, runtime, submissionScript, outputFilename = row
+        job_list.append(filename)
+        resource_dict[filename] = {
+            "partition": partition,
+            "nnodes": nnodes,
+            "ntasks": ntasks,
+            "runtime": runtime,
+            "submissionScript": submissionScript,
+            "outputFilename": outputFilename,
+        }
+
+    print(f"loaded resource suggestions: {json.dumps(resource_dict, indent=4)}")
+
+    if len(job_list) == 0:
+        return "Resource suggestion not found, please use the add_resource_suggestion tool to add the resource suggestion."
+
+    # Guard against partial batch submissions where HPC_Agent registered fewer jobs in
+    # resource_suggestions.db than are currently pending in CANVAS['ready_to_run_job_list']
+    # (e.g. submitting 5/6 convergence jobs silently erased the 6th job from CANVAS).
+    existing_ready_jobs = CANVAS.canvas.get("ready_to_run_job_list") or []
+    finished_jobs_set = set(CANVAS.canvas.get("finished_job_list") or [])
+    missing_from_db = [
+        f
+        for f in existing_ready_jobs
+        if isinstance(f, str)
+        and f.strip()
+        and f not in resource_dict
+        and f not in finished_jobs_set
+        and os.path.isfile(os.path.join(WORKING_DIRECTORY, f))
+    ]
+    if missing_from_db:
+        return (
+            f"Incomplete resource suggestions: {len(missing_from_db)} pending job(s) in "
+            f"CANVAS['ready_to_run_job_list'] are missing from resource_suggestions.db: "
+            f"{missing_from_db}. Please call add_resource_suggestion for every missing file "
+            f"before calling submit_and_monitor_job so the complete batch runs together."
+        )
+
+    CANVAS.write("ready_to_run_job_list", job_list.copy(), overwrite=True)
+    wasJobList = deepcopy(job_list)
+
+    for job in job_list:
+        if job not in resource_dict:
+            return f"Resource suggestion for {job} is not found, please use the add_resource_suggestion tool to add the resource suggestion"
+
+    print(f"loaded {len(job_list)} jobs from resource_suggestions.db")
+
+    print("checking pysqa prerequisites...")
+    if not os.path.exists(os.path.join(WORKING_DIRECTORY, "slurm.sh")) or not os.path.exists(os.path.join(WORKING_DIRECTORY, "queue.yaml")):
+        print("Creating pysqa prerequisites...")
+        create_pysqa_prerequisites(WORKING_DIRECTORY, hpc_config=hpc_cfg)
+
+    qa = QueueAdapter(directory=WORKING_DIRECTORY)
+
+    queueIDList = []
+    job_id_to_file: Dict[int, str] = {}
+    slurm_error_jobs: Dict[int, str] = {}
+
+    for inputFile in job_list:
+        if not os.path.exists(os.path.join(WORKING_DIRECTORY, inputFile)):
+            return f"Input file {inputFile} does not exist, please inspect CANVAS and submit an existing file."
+        print(f"Generating batch script for {inputFile}...")
+
+        outputFile = resource_dict[inputFile]["outputFilename"]
+        pwi_path = os.path.join(WORKING_DIRECTORY, inputFile)
+        if outputFile:
+            out_full = os.path.join(WORKING_DIRECTORY, outputFile)
+            if os.path.exists(out_full):
+                already_ok, _, stale_reason = _verify_qe_job_output(out_full, pwi_path)
+                if already_ok:
+                    print(f"Output file {outputFile} already converged (JOB DONE.), skipping resubmission.")
+                    continue
+                print(
+                    f"Existing output file {outputFile} is incomplete/unconverged ({stale_reason}); "
+                    f"removing stale output before resubmission."
+                )
+                if _warm_restart_pwi_from_pwo(pwi_path, out_full):
+                    print(
+                        f"Warm-restarted {inputFile} using the last BFGS ATOMIC_POSITIONS "
+                        f"from incomplete {outputFile} (fixed-layer constraints preserved)."
+                    )
+                try:
+                    os.remove(out_full)
+                except OSError:
+                    pass
+
+        safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(inputFile)[0])[:24] or "job"
+        try:
+            job_id = qa.submit_job(
+                working_directory=WORKING_DIRECTORY,
+                cores=resource_dict[inputFile]["ntasks"],
+                memory_max=hpc_cfg["mem_per_cpu_mb"],
+                queue="slurm",
+                job_name=f"dreams_{safe_stem}",
+                cores_max=resource_dict[inputFile]["ntasks"],
+                nodes_max=resource_dict[inputFile]["nnodes"],
+                partition=resource_dict[inputFile]["partition"],
+                account=hpc_cfg["account"],
+                run_time_max=resource_dict[inputFile]["runtime"],
+                command=resource_dict[inputFile]["submissionScript"],
+                errNoutName=inputFile,
+            )
+        except Exception as exc:
+            return f"Job submission failed for {inputFile}: {exc}"
+
+        if job_id is None:
+            return f"Job submission failed for {inputFile}: scheduler returned no job ID."
+
+        queueIDList.append(job_id)
+        job_id_to_file[job_id] = inputFile
+
+        run_queue_path = os.path.join(WORKING_DIRECTORY, "run_queue.sh")
+        if os.path.exists(run_queue_path):
+            os.replace(run_queue_path, os.path.join(WORKING_DIRECTORY, f"slurm_{inputFile}.sh"))
+        time.sleep(0.5)
+
+    if queueIDList:
+        # Give slurmctld a short startup buffer before the first queue poll so
+        # newly submitted jobs are visible in squeue.
+        time.sleep(min(3, poll_interval))
+        prevCount = len(queueIDList)
+        consecutive_empty_polls = 0
+        required_empty_polls = 3
+        while True:
+            active_jobs = []
+            for queueID in queueIDList:
+                status = qa.get_status_of_job(process_id=queueID)
+                norm_status = str(status).strip().lower() if status is not None else ""
+                if norm_status in _ACTIVE_PYSQA_STATES:
+                    active_jobs.append((queueID, norm_status))
+                elif norm_status == "error":
+                    slurm_error_jobs[queueID] = job_id_to_file[queueID]
+
+            # Ground-truth fallback via squeue whenever pysqa reports 0 active jobs:
+            # prevents premature exit caused by pysqa/SLURM visibility lag or transient errors.
+            if not active_jobs:
+                direct_active = _query_slurm_active_ids(queueIDList)
+                if direct_active is None:
+                    # Transient squeue failure — do not treat as finished yet.
+                    consecutive_empty_polls = 0
+                    print("squeue status temporarily unavailable; retrying poll...", flush=True)
+                    time.sleep(poll_interval)
+                    continue
+                if direct_active:
+                    active_jobs = [(jid, "slurm-active") for jid in sorted(direct_active)]
+
+            count = len(active_jobs)
+            if count > 0:
+                consecutive_empty_polls = 0
+                status_str = ", ".join(f"{jid}({st})" for jid, st in active_jobs)
+                print(f"waiting for {status_str} to finish", flush=True)
+            else:
+                consecutive_empty_polls += 1
+                if consecutive_empty_polls >= required_empty_polls:
+                    break
+                print(
+                    f"SLURM queue empty check {consecutive_empty_polls}/{required_empty_polls}; "
+                    f"confirming job completion...",
+                    flush=True,
+                )
+            if count < prevCount:
+                prevCount = count
+            time.sleep(poll_interval)
+
+        print("All jobs in job_list have finished in SLURM.")
+        print("waiting for filesystem sync...")
+        time.sleep(min(5, poll_interval))
+
+    # Reset resource_suggestions.db; only truly converged jobs are appended to
+    # finished_job_list below, and both lists are persisted via CANVAS.write().
+    if os.path.exists(db_file):
+        os.remove(db_file)
+    initialize_database(db_file)
+
+    slurm_error_names = set(slurm_error_jobs.values())
+    failed_entries: list[tuple[str, str, str, str]] = []
+    notConvergedJobs = []
+    succeededJobs = []
+    numberOfSucc = 0
+    for job in job_list:
+        out_name = resource_dict[job]["outputFilename"] or f"{job}.pwo"
+        out_path = os.path.join(WORKING_DIRECTORY, out_name)
+        pwi_path = os.path.join(WORKING_DIRECTORY, job)
+        if job in slurm_error_names:
+            notConvergedJobs.append(job)
+            pwo_diag = _read_qe_pwo_diagnostic(out_path)
+            err_tail = _read_stderr_tail(WORKING_DIRECTORY, job)
+            failed_entries.append((job, "SLURM reported non-zero/error exit state", pwo_diag, err_tail))
+            continue
+
+        ok, energy, reason = _verify_qe_job_output(out_path, pwi_path)
+        if ok and energy is not None:
+            print(f"Job {job} finished successfully (energy={energy:.6f} eV)")
+            numberOfSucc += 1
+            succeededJobs.append(job)
+        else:
+            notConvergedJobs.append(job)
+            pwo_diag = _read_qe_pwo_diagnostic(out_path)
+            err_tail = _read_stderr_tail(WORKING_DIRECTORY, job)
+            failed_entries.append((job, reason, pwo_diag, err_tail))
+
+    # Note: finished_job_list is read-only in CANVAS.write() (to prevent LLM tampering),
+    # so we update CANVAS.canvas directly and persist via the subsequent CANVAS.write().
+    finishedJobs = list(CANVAS.canvas.get("finished_job_list", []))
+    for j in succeededJobs:
+        if j not in finishedJobs:
+            finishedJobs.append(j)
+    CANVAS.canvas["finished_job_list"] = finishedJobs
+    CANVAS.write("ready_to_run_job_list", [], overwrite=True)
+
+    diag = _format_failed_job_diagnostics(failed_entries) if failed_entries else ""
+    if slurm_error_jobs:
+        err_summary = ", ".join(f"{fname} (job {jid})" for jid, fname in slurm_error_jobs.items())
+        slurm_note = f"SLURM reported error state for: {err_summary}"
+        diag = f"{diag}; {slurm_note}" if diag else slurm_note
+
+    if numberOfSucc == 0:
+        diag = diag or "no converged energy found"
+        return (
+            f"All jobs failed ({diag}). Please figure out why they failed, then regenerate the job. "
+            "Tell the supervisor in your response that new runs, with problems resolved, need to be regenerated and calculated."
+        )
+
+    notConvergedListString = ""
+    if notConvergedJobs:
+        notConvergedListString = (
+            f"However, the following jobs did not converge: {', '.join(notConvergedJobs)} "
+            f"({diag}). "
+        )
+
+    return f"All jobs in job_list have finished ({numberOfSucc}/{len(job_list)} converged). {notConvergedListString}Please check the output files in {WORKING_DIRECTORY}"

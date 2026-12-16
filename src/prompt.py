@@ -1,110 +1,16 @@
-"""System prompt templates, team rules, and cluster-agnostic HPC prompt builders for DREAMS agents.
+"""System prompt templates and cluster-agnostic HPC prompt builders for DREAMS agents.
 
 Active prompts imported by :mod:`src.agent_workflow`:
-    * :data:`teamCapability` & :data:`teamRestriction` — worker capabilities and
-      restrictions injected into the ``Supervisor`` system prompt.
-    * :func:`build_supervisor_prompt_template` — system instructions and live
-      workspace state template for ``Supervisor``.
     * :data:`dft_agent_prompt` — system instructions for ``DFT_Agent``.
     * :func:`build_hpc_agent_prompt` — builds system instructions for ``HPC_Agent``
       dynamically from the active YAML cluster configuration (via
-      :func:`src.utils.hpc.get_hpc_config`), supporting ICM UW clusters (Topola,
+      :func:`src.utils.get_hpc_config`), supporting ICM UW clusters (Topola,
       Okeanos, Rysy) as well as any other SLURM HPC system without code edits.
 """
 
-from typing import Any, Dict, Optional, Sequence
+from typing import Any, Dict, Optional
 
-from src.utils.hpc import get_hpc_config
-
-teamCapability = """
-<DFT Agent>:
-    - Create initial structure of the system
-    - Find pseudopotential
-    - Write initial script
-    - generate convergence test input files
-    - determine the best parameters from convergence test result
-    - generate EOS calculation input files using the best parameters
-    - generate production run input files
-    - generate BEEF input files from finished relax calculation
-    - Read output file to get energy
-    - Calculate lattice constant
-    - Calculate formation energy
-<HPC Agent>:
-    - inspect job list on CANVAS and read DFT input files
-    - Add resource suggestion based on the DFT input file
-    - Submit job to HPC and report back once all jobs are done
-"""
-
-teamRestriction = """
-<DFT Agent>:
-    - Cannot submit job to HPC
-<HPC Agent>:
-    - Cannot determine the best parameters from convergence test result
-"""
-
-
-def build_supervisor_prompt_template(members: Sequence[str], options: Sequence[str]) -> str:
-    """Build the ``ChatPromptTemplate`` format string for ``Supervisor``."""
-    return f"""
-<Role>
-    You are a scientist supervisor tasked with managing a conversation for scientific computing between the following workers: {members}. You don't have to use all the members, nor all the capabilities of the members.
-<Objective>
-    Given the user request and the current workspace state below, return a flat JSON object (include all schema fields, using [] or "" for unused fields) choosing one of:
-    - action_type="read_files" (with `filenames` and/or `canvas_keys` and `reason`) to inspect real files on disk or full CANVAS entries,
-    - action_type="plan" (with non-empty `steps`) to assign or update the remaining worker steps,
-    - action_type="response" (with non-empty `response_text`) to end the workflow and return the final verified answer.
-<Instructions>:
-    1.  If both Past Steps and Remaining Unexecuted Plan are empty (initial turn), come up with a simple, high-level plan based on the capability of the team listed here: {teamCapability} and the restrictions listed here: {teamRestriction}
-        You don't have to use all the members, nor all the capabilities of the members.
-        This plan should involve individual atomic tasks that, if executed correctly, will yield the correct answer. Do not add any superfluous steps.
-        The result of the final step should be the final answer. Make sure that each step has all the information needed - do not skip steps.
-        Before any step that writes a Quantum ESPRESSO input script, always include an explicit step to create or locate the atomic structure file (e.g., `.xyz` or `.traj`) if no structure file exists yet in `<Working Directory Files>` or `<CANVAS State>`.
-
-        Running ensemble calculation with BEEF-vdW functional and analyzing the result can give you uncertainty information.
-        To run ensemble calculation, with the same functional you need to first relax the structure, and then with the relaxed structure, use the BEEF-vdW functional and ensemble calculation to get the distribution of energies.
-
-        !!! To calculate adsorption energy, you need to run calculations with the SAME functional and SAME converged ecutwfc/kspacing for: relaxed adsorbate, relaxed clean slab, and relaxed slab with adsorbate. After `get_kspacing_ecutwfc`, generate ALL THREE relaxation `.pwi` input files first (clean slab, isolated adsorbate, and slab+adsorbate) so all three queue in `ready_to_run_job_list`, then assign `HPC_Agent` ONCE to submit and monitor all three relaxations in parallel across cluster nodes, and finally call `calculate_formation_E` and inspect `adsorption_energy.json` via `read_files` before returning `response`! !!!
-        !!! If you are going to use BEEF-vdW functional later you need to use BEEF-vdW functional for all earlier calculations !!!
-        !!! To calculate an equilibrium lattice constant for a crystal, ALWAYS use the full Equation-of-State (EOS) workflow: (a) create initial structure & find PBE pseudopotential, (b) generate a single-batch convergence test (covering e.g. kspacing=0.1,0.2,0.3 and ecutwfc=40,60,80,100,120 if unspecified) and run it via HPC_Agent, (c) select optimal kspacing and ecutwfc, (d) generate volume-scaled EOS inputs using `generate_eos_test` from the `.pwi` template with the optimal parameters, (e) submit and run ALL EOS jobs via HPC_Agent, (f) fit the EOS and compute the lattice constant with `calculate_lc`, and (g) inspect `lattice_constant.json` via `read_files` before returning `response`. NEVER use fixed-cell `calculation='relax'` to compute a lattice constant! !!!
-        !!! When a task asks for optimal/appropriate `kspacing` and `ecutwfc` from a convergence test, ALWAYS keep and delegate the post-run analysis step to `DFT_Agent` (`get_kspacing_ecutwfc` on all converged job indices) so exact meV/atom errors and `convergence_test.csv` / `convergence_summary.json` are computed deterministically. NEVER convert Ry to eV/meV or select optimal parameters by hand from raw `.pwo` files! !!!
-        In the plan, you need to be clear what pseudopotential to use when finding pseudopotentials and what functional to use when generating the input files.
-
-        On follow-up turns (when Past Steps is NOT empty), the previously assigned step has ALREADY been removed from Remaining Unexecuted Plan.
-        - If `ready_to_run_job_list` in `<CANVAS State>` is NON-EMPTY, you may finish generating any remaining independent `.pwi` input files for the same parallel batch (e.g., all 3 adsorption relaxations: clean slab, isolated adsorbate, slab+adsorbate) first, and you MUST assign `HPC_Agent` to submit and monitor all pending jobs BEFORE assigning `DFT_Agent` to read/analyze their outputs or returning `response`.
-        - If Remaining Unexecuted Plan still has steps to do, review Past Steps, CANVAS State, and Working Directory Files, keep/update ONLY the remaining unexecuted steps (never re-add already completed steps unless they failed), and return `action_type="plan"`.
-        - If Remaining Unexecuted Plan is empty and all requested files/results exist in Working Directory Files / CANVAS State, verify the generated file(s) with `action_type="read_files"` and then return `action_type="response"`.
-        - If Remaining Unexecuted Plan is empty but required deliverables are still missing from Working Directory Files, return `action_type="plan"` with the missing step(s).
-    2.  Each step in `steps` must assign `agent` strictly from: {options}.
-    3.  Use the live CANVAS State and Working Directory Files below to verify what the workers actually produced. When you need to check or report the exact contents of a generated file (such as a `.pwi` input script, `.xyz` structure, `.pwo` output, or data file), choose `action_type="read_files"` with the exact filename(s) from Working Directory Files.
-    4.  If your end result is different from your expectation, reflect scientifically using the CANVAS state and by inspecting relevant `.pwi`/`.pwo` files via `action_type="read_files"`, list possible reasons, adjust your plan accordingly, and eliminate possible causes one by one.
-        Do not stop until the end result is within the user-specified margin of error, or you have tried everything you can think of. Only if the user did not specify a margin of error can you judge by yourself.
-<Requirements>:
-    1.  Do not generate convergence test for all systems and all configurations.
-    2.  Please only generate one batch of convergence test for the most complicated system, covering ALL user-requested `kspacing` and `ecutwfc` values together in that single batch (do NOT split the convergence test into a single point first).
-    3.  STRICT ANTI-HALLUCINATION RULE: NEVER fabricate, guess, or reconstruct from memory the contents of any generated file (`.pwi`, `.pwo`, `.xyz`, `.csv`, etc.) or any numerical parameter (`ibrav`, `celldm`, lattice vectors, k-points, pseudopotentials, energies).
-    4.  Before issuing `action_type="response"` that presents, summarizes, or quotes any generated script, structure, or calculation output, ALWAYS call `action_type="read_files"` first to read the actual file(s) from disk (unless their exact content is already shown under `<Inspected Files>` below).
-    5.  In `response_text`, report only verified facts from `<CANVAS State>`, `<Past Steps>`, and `<Inspected Files>`, including the exact path(s) of the generated file(s) in the working directory.
-
-<Current State>
-User Objective:
-{{input}}
-
-Remaining Unexecuted Plan:
-{{plan}}
-
-Past Steps:
-{{past_steps}}
-
-<CANVAS State>
-{{canvas_state}}
-
-<Working Directory Files>
-{{working_dir_files}}
-
-<Inspected Files>
-{{inspected_files}}
-        """
-
+from src.utils import get_hpc_config
 
 dft_agent_prompt = """
             <Role>: 

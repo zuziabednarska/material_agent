@@ -12,7 +12,12 @@ Organizes the LangGraph orchestration into focused submodules:
   ``StateGraph`` wiring (:func:`create_planning_graph`, :func:`whos_next`).
 """
 
-from src.agent_workflow.graph import create_planning_graph, whos_next
+from src.agent_workflow.graph import (
+    create_planning_graph,
+    teamCapability,
+    teamRestriction,
+    whos_next,
+)
 from src.agent_workflow.schemas import Act, FinalAct, OPTIONS, PlanExecute, members, myStep
 from src.agent_workflow.supervisor import (
     MAX_PAST_STEP_CHARS,
@@ -39,6 +44,8 @@ from src.agent_workflow.worker import (
 __all__ = [
     "create_planning_graph",
     "whos_next",
+    "teamCapability",
+    "teamRestriction",
     "members",
     "OPTIONS",
     "myStep",

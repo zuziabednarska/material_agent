@@ -10,7 +10,6 @@ venv/
 .DS_Store
 .idea/
 .vscode/
-skills/
 
 # Secrets & local configuration (NEVER commit API keys!)
 .env
@@ -22,7 +21,6 @@ config/*.local.yaml
 log/
 slurm_logs/
 runs/
-experiments/
 pseudos/*
 !pseudos/README.md
 *.UPF
@@ -33,7 +31,4 @@ pseudos/*
 *.pickle.txt
 
 # Local personal notes / setup cheat sheets (kept outside Git)
-dziennik_praktyk.md
-github_konfiguracja.txt
-kontekst_projektu_i_praktyk_dreams_icm.md
-objasnienie_projektu.md
+notatki/

@@ -1,7 +1,7 @@
 """Global runtime state shared across DREAMS modules.
 
-Reconstructed based on references in invoke.py, src/utils.py,
-src/planNexe2.py, and src/tools.py (the original file was missing
+Reconstructed based on references in invoke.py, src/utils/,
+src/agent_workflow/, and src/tools/ (the original file was missing
 from the upstream repository).
 """
 

@@ -16,7 +16,7 @@ Execution flow:
        initializes ``resource_suggestions.db``, ``run_metadata.json``,
        ``CANVAS``, and token usage counters inside that folder.
     5. Compiles the LangGraph Plan-and-Execute workflow via
-       :func:`src.planNexe2.create_planning_graph` and streams the prompt
+       :func:`src.agent_workflow.create_planning_graph` and streams the prompt
        through the graph, saving all logs and artifacts inside the run folder
        (``agent_stream.log``, ``his.txt``, ``token_usage.json``,
        ``run_metadata.json``, ``CANVAS`` files, and generated DFT inputs/outputs).
@@ -36,7 +36,7 @@ from typing import Any, Dict, Optional, Sequence, Tuple
 
 from src import var
 from src.myCANVAS import CANVAS
-from src.planNexe2 import create_planning_graph as create_graph
+from src.agent_workflow import create_planning_graph as create_graph
 from src.utils import (
     create_run_directory,
     ensure_pseudopotentials,

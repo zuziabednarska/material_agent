@@ -1,0 +1,513 @@
+"""Supervisor node orchestration, grounding guard, file-inspection loop, and schema retries."""
+
+import os
+import re
+import time
+from typing import List, Optional, Set
+
+from openai import (
+    APIConnectionError,
+    APITimeoutError,
+    BadRequestError,
+    InternalServerError,
+    LengthFinishReasonError,
+)
+
+from src import var
+from src.agent_workflow.schemas import myStep
+from src.myCANVAS import CANVAS
+from src.utils.tokens import record_token_usage
+from src.utils.workspace import (
+    list_working_dir_files,
+    read_working_file,
+    summarize_qe_pwo_text,
+)
+
+MAX_SUPERVISOR_INSPECT_ROUNDS = 3
+MAX_SUPERVISOR_SCHEMA_RETRIES = 2
+MAX_SUPERVISOR_INSPECTED_CHARS = 12000
+MAX_PAST_STEP_CHARS = 800
+_ARTIFACT_FILENAME_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_./-]*\.(?:pwi|pwo|xyz|traj))(?![A-Za-z0-9_.-])",
+    re.IGNORECASE,
+)
+
+
+def _extract_supervisor_output(result, name: str):
+    """Unpack a structured-output Supervisor result and record its LLM token usage."""
+    if isinstance(result, dict) and "parsed" in result:
+        raw_msg = result.get("raw")
+        if raw_msg is not None:
+            record_token_usage(raw_msg, agent_name=name, log_to_history=True)
+        parsing_error = result.get("parsing_error")
+        output = result.get("parsed")
+        if parsing_error is not None or output is None:
+            raise ValueError(f"Supervisor structured output parsing failed: {parsing_error}")
+        return output
+    return result
+
+
+def _format_steps_for_prompt(
+    steps: List[myStep],
+    empty_label: str,
+    max_step_chars: Optional[int] = None,
+) -> str:
+    """Render a list of :class:`myStep` objects as clean numbered lines for LLM prompts."""
+    if not steps:
+        return empty_label
+    rendered = []
+    for i, step in enumerate(steps):
+        text = str(step.step)
+        if max_step_chars is not None and len(text) > max_step_chars:
+            omitted = len(text) - max_step_chars
+            text = text[:max_step_chars] + f"... [truncated {omitted} chars]"
+        rendered.append(f"{i + 1}. [{step.agent}] {text}")
+    return "\n".join(rendered)
+
+
+_LATTICE_CONSTANT_TASK_RE = re.compile(
+    r"\b(?:calculate|compute|find|determine|obtain|predict|optimize|optimise|equilibrium)\b"
+    r"[^.\n]{0,60}\blatti[ce]*\s+constant\b"
+    r"|\blatti[ce]*\s+constant\b[^.\n]{0,40}\b(?:calculation|via\s+dft|through\s+dft|with\s+dft)\b",
+    re.IGNORECASE,
+)
+_OPTIMAL_CONVERGENCE_TASK_RE = re.compile(
+    r"\b(?:optimal|appropriate|converged|best)\b[^.\n]{0,80}\b(?:kspacing|k-?points?|ecutwfc)\b"
+    r"|\b(?:kspacing|ecutwfc)\b[^.\n]{0,60}\b(?:optimal|appropriate|converged)\b",
+    re.IGNORECASE,
+)
+_ADSORPTION_ENERGY_TASK_RE = re.compile(
+    r"\b(?:adsor[bp]tion|binding|chemisorption)\s+energ(?:y|ies)\b",
+    re.IGNORECASE,
+)
+
+
+def _has_completed_vcrelax_output(working_dir: str) -> bool:
+    """Return True if ``working_dir`` contains a converged QE ``vc-relax`` ``.pwo`` output."""
+    if not working_dir or not os.path.isdir(working_dir):
+        return False
+    for fname in os.listdir(working_dir):
+        if not fname.lower().endswith(".pwo"):
+            continue
+        fpath = os.path.join(working_dir, fname)
+        if not os.path.isfile(fpath):
+            continue
+        try:
+            with open(fpath, "r", encoding="utf-8", errors="replace") as fh:
+                text = fh.read()
+        except OSError:
+            continue
+        if "JOB DONE" in text and "Begin final coordinates" in text and "CELL_PARAMETERS" in text:
+            return True
+    return False
+
+
+def _validate_supervisor_action(
+    output,
+    working_dir: Optional[str] = None,
+    seen_files: Optional[Set[str]] = None,
+    allow_read_files: bool = True,
+    user_input: Optional[str] = None,
+    pending_jobs: Optional[List[str]] = None,
+) -> None:
+    """Validate a parsed flat :class:`Act` or :class:`FinalAct` decision.
+
+    Checks required fields for ``"plan"``, ``"read_files"``, and ``"response"``.
+    When ``action_type == "response"`` and ``working_dir`` is provided:
+    * Rejects finishing while ``ready_to_run_job_list`` still has unexecuted jobs.
+    * Rejects finishing a lattice-constant task without either
+      ``lattice_constant.json`` (from EOS ``calculate_lc``) or a completed
+      ``vc-relax`` output on disk.
+    * Rejects finishing an optimal convergence-parameter selection task without
+      ``convergence_test.csv`` (from ``get_kspacing_ecutwfc``) on disk.
+    * Scans ``response_text`` for artifact filenames (``.pwi``, ``.pwo``,
+      ``.xyz``, ``.traj``) and rejects both hallucinated non-existent files and
+      uninspected ``.pwi``/``.pwo`` files.
+
+    Raises:
+        ValueError: On missing fields, pending unexecuted jobs, missing required
+            deliverables, hallucinated filenames, or uninspected files.
+    """
+    action_type = getattr(output, "action_type", None)
+    if action_type == "plan":
+        if not getattr(output, "steps", None):
+            raise ValueError("action_type='plan' requires a non-empty 'steps' list.")
+    elif action_type == "response":
+        response_text = (getattr(output, "response_text", "") or "").strip()
+        if not response_text:
+            raise ValueError("action_type='response' requires a non-empty 'response_text' string.")
+        if pending_jobs:
+            raise ValueError(
+                f"Grounding error: CANVAS 'ready_to_run_job_list' still contains unexecuted job(s) "
+                f"{list(pending_jobs)}. You CANNOT return action_type='response' before these jobs are "
+                "submitted and completed by HPC_Agent. Choose action_type='plan' and assign HPC_Agent "
+                "to submit and monitor them first."
+            )
+        if working_dir and os.path.isdir(working_dir):
+            if user_input and _LATTICE_CONSTANT_TASK_RE.search(user_input):
+                lc_json_path = os.path.join(working_dir, "lattice_constant.json")
+                if not os.path.isfile(lc_json_path) and not _has_completed_vcrelax_output(working_dir):
+                    raise ValueError(
+                        "Grounding error: the user requested a DFT lattice constant calculation, "
+                        "but neither 'lattice_constant.json' (from the EOS pipeline: generate_eos_test -> "
+                        "HPC_Agent -> calculate_lc) nor any completed 'vc-relax' .pwo output exists in "
+                        "the working directory. Do NOT report the experimental/initial lattice constant "
+                        "or a fixed-cell scf/relax value. Choose action_type='plan' to run the EOS "
+                        "workflow (generate_eos_test -> HPC_Agent -> calculate_lc)."
+                    )
+            if user_input and _OPTIMAL_CONVERGENCE_TASK_RE.search(user_input):
+                conv_csv_path = os.path.join(working_dir, "convergence_test.csv")
+                if not os.path.isfile(conv_csv_path):
+                    raise ValueError(
+                        "Grounding error: the user requested selecting optimal kspacing and ecutwfc from "
+                        "a convergence test, but 'convergence_test.csv' (produced by DFT_Agent's "
+                        "get_kspacing_ecutwfc tool) does not exist in the working directory. Do NOT "
+                        "convert Ry to eV/meV or choose optimal convergence parameters manually from raw "
+                        ".pwo files. Choose action_type='plan' and assign DFT_Agent to run "
+                        "get_kspacing_ecutwfc on all finished convergence job indices first."
+                    )
+            if user_input and _ADSORPTION_ENERGY_TASK_RE.search(user_input):
+                ads_json_path = os.path.join(working_dir, "adsorption_energy.json")
+                if not os.path.isfile(ads_json_path):
+                    raise ValueError(
+                        "Grounding error: the user requested an adsorption energy calculation, "
+                        "but 'adsorption_energy.json' (produced by DFT_Agent's calculate_formation_E tool) "
+                        "does not exist in the working directory. Do NOT compute E_ads manually from raw "
+                        ".pwo files. Choose action_type='plan' and assign DFT_Agent to call "
+                        "calculate_formation_E on the converged slab, adsorbate, and slab+adsorbate jobs first."
+                    )
+            mentioned = _ARTIFACT_FILENAME_RE.findall(response_text)
+            missing = []
+            uninspected = []
+            seen_basenames = {os.path.basename(f) for f in (seen_files or set())}
+            for raw_name in mentioned:
+                norm_name = raw_name.lstrip("./")
+                base_name = os.path.basename(norm_name)
+                exists_direct = os.path.isfile(os.path.join(working_dir, norm_name))
+                exists_base = os.path.isfile(os.path.join(working_dir, base_name))
+                if not exists_direct and not exists_base:
+                    if raw_name not in missing:
+                        missing.append(raw_name)
+                elif allow_read_files and base_name.lower().endswith((".pwi", ".pwo")):
+                    if base_name not in seen_basenames and norm_name not in (seen_files or set()):
+                        if base_name not in uninspected:
+                            uninspected.append(base_name)
+            if missing:
+                actual_files = sorted(
+                    f for f in os.listdir(working_dir)
+                    if os.path.isfile(os.path.join(working_dir, f))
+                    and f not in {"status.txt", "his.txt", "agent_stream.log", "run_metadata.json", "token_usage.json", "resource_suggestions.db", "canvas.pickle", "canvas.pickle.txt"}
+                )
+                raise ValueError(
+                    f"Grounding error: response_text claims file(s) {missing} exist, "
+                    f"but they are NOT present in the working directory (actual artifact files: {actual_files}). "
+                    "Do NOT claim a file was created unless it exists in <Working Directory Files>; "
+                    "choose action_type='plan' to have a worker create it."
+                )
+            if uninspected:
+                raise ValueError(
+                    f"Grounding error: response_text cites {uninspected}, which you have not inspected yet. "
+                    f"Call action_type='read_files' with filenames={uninspected} before returning action_type='response'."
+                )
+    elif action_type == "read_files":
+        if not getattr(output, "filenames", None) and not getattr(output, "canvas_keys", None):
+            raise ValueError(
+                "action_type='read_files' requires at least one entry in 'filenames' or 'canvas_keys'."
+            )
+    else:
+        raise ValueError(f"Unsupported Supervisor action_type: {action_type!r}")
+
+
+def _invoke_supervisor_with_retry(
+    active_chain,
+    invoke_input: dict,
+    name: str,
+    working_dir: Optional[str] = None,
+    seen_files: Optional[Set[str]] = None,
+    allow_read_files: bool = True,
+    user_input: Optional[str] = None,
+    pending_jobs: Optional[List[str]] = None,
+):
+    """Invoke ``active_chain`` with bounded retries on schema/grounding validation errors."""
+    last_error = None
+    current_input = dict(invoke_input)
+    max_attempts = MAX_SUPERVISOR_SCHEMA_RETRIES + 1
+
+    for attempt in range(max_attempts):
+        try:
+            result = active_chain.invoke(current_input)
+            output = _extract_supervisor_output(result, name=name)
+            _validate_supervisor_action(
+                output,
+                working_dir=working_dir,
+                seen_files=seen_files,
+                allow_read_files=allow_read_files,
+                user_input=user_input,
+                pending_jobs=pending_jobs,
+            )
+            return output
+        except (
+            BadRequestError,
+            InternalServerError,
+            APITimeoutError,
+            APIConnectionError,
+            LengthFinishReasonError,
+            ValueError,
+        ) as exc:
+            last_error = exc
+            retry_msg = (
+                f"[Supervisor schema attempt {attempt + 1}/{max_attempts}] "
+                f"Validation/API failed ({type(exc).__name__}): {exc}"
+            )
+            print(retry_msg)
+            if var.my_SAVE_DIALOGUE and var.my_WORKING_DIRECTORY:
+                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                    f.write(retry_msg + "\n")
+            if attempt >= MAX_SUPERVISOR_SCHEMA_RETRIES:
+                raise
+            if isinstance(exc, LengthFinishReasonError):
+                pending_hint = (
+                    f" Note: ready_to_run_job_list still has unexecuted jobs {list(pending_jobs)} — "
+                    "the FIRST step must assign HPC_Agent to submit & monitor them."
+                    if pending_jobs
+                    else ""
+                )
+                correction = (
+                    "\n\n[Format Correction: Your previous response hit the token length limit "
+                    "before finishing valid JSON. Reply immediately with a VERY SHORT, non-repetitive "
+                    "flat JSON object (keep `reason` under 15 words and each step concise). "
+                    "Do NOT drop required HPC_Agent execution steps before analysis."
+                    f"{pending_hint} "
+                    "Include all required keys (using [] or '' for unused fields).]"
+                )
+            else:
+                correction = (
+                    "\n\n[Format Correction: Your previous JSON output failed "
+                    f"({type(exc).__name__}: {str(exc)[:200]}). Return a concise, non-repetitive flat JSON object "
+                    "including all required keys (using [] or '' for unused fields) with "
+                    "action_type='plan' (non-empty steps), "
+                    "action_type='read_files' (non-empty filenames or canvas_keys), or "
+                    "action_type='response' (non-empty response_text).]"
+                )
+            current_input = {
+                **current_input,
+                "inspected_files": current_input["inspected_files"] + correction,
+            }
+
+    raise ValueError(f"Supervisor failed after retries: {last_error}")
+
+
+def supervisor_chain_node(state, chain, name, final_chain=None):
+    """Execute the Supervisor node with live workspace grounding and bounded file inspection.
+
+    Checks ``<WORKING_DIRECTORY>/status.txt`` before invoking ``chain``, pauses
+    (polling every 5s) while its content equals ``"stop"``, injects a live
+    read-only snapshot of :data:`src.myCANVAS.CANVAS` and the working directory
+    file list, and executes any ``action_type="read_files"`` requests locally
+    (up to :data:`MAX_SUPERVISOR_INSPECT_ROUNDS` rounds) before returning a plan
+    or grounded final response. Records token usage for every LLM call and
+    retries transient schema errors up to :data:`MAX_SUPERVISOR_SCHEMA_RETRIES`
+    times, enforcing workspace file grounding via
+    :func:`_validate_supervisor_action`.
+
+    Args:
+        state (PlanExecute): Current graph state (``input``, ``plan``, ``past_steps``).
+        chain: Runnable chain producing ``{"raw": AIMessage, "parsed": Act, "parsing_error": ...}``
+            (or a direct :class:`Act` instance).
+        name (str): Display name of the supervisor node.
+        final_chain: Optional fallback runnable bound to :class:`FinalAct` (no ``read_files``)
+            used if the inspection round budget is reached.
+
+    Returns:
+        dict: State update with either ``{"response": ..., "next": "FINISH"}`` or
+        ``{"plan": [...], "next": <first_step_agent>}``.
+    """
+    with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r") as f:
+        status = f.read()
+    while status == "stop":
+        print(f"Calculation pause, supervisor is waiting. cwd: {var.my_WORKING_DIRECTORY}")
+        time.sleep(5)
+        with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r") as f:
+            status = f.read()
+
+    print("supervisor is processing!!!!!")
+    if var.my_SAVE_DIALOGUE:
+        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+            f.write("supervisor is processing!!!!!\n")
+
+    print(state)
+    if var.my_SAVE_DIALOGUE:
+        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+            f.write(str(state))
+            f.write("\n")
+
+    canvas_state = CANVAS.snapshot()
+    pending_jobs = list(CANVAS.canvas.get("ready_to_run_job_list") or [])
+    if pending_jobs:
+        canvas_state += (
+            f"\n[ALERT: ready_to_run_job_list has {len(pending_jobs)} UNEXECUTED job(s): {pending_jobs}. "
+            "Once all independent .pwi inputs for the current stage are generated, you MUST delegate to "
+            "HPC_Agent to submit & monitor them before reading their outputs or finishing!]"
+        )
+    conv_jobs_map = CANVAS.canvas.get("jobs_K_and_ecut") or {}
+    finished_jobs_list = list(CANVAS.canvas.get("finished_job_list") or [])
+    if (
+        isinstance(conv_jobs_map, dict)
+        and len(conv_jobs_map) >= 2
+        and not CANVAS.canvas.get("optimal_convergence_params")
+        and all(j in finished_jobs_list for j in conv_jobs_map.keys())
+    ):
+        conv_indices = [finished_jobs_list.index(j) for j in conv_jobs_map.keys()]
+        canvas_state += (
+            f"\n[ALERT: All {len(conv_jobs_map)} convergence-test jobs have completed "
+            f"(finished_job_list indices {conv_indices}), but optimal_convergence_params has NOT "
+            "been determined yet! Your next step MUST delegate to DFT_Agent to call "
+            f"get_kspacing_ecutwfc(jobFileIdx={conv_indices}, threshold=1.0) BEFORE generating "
+            "any production relaxation or EOS inputs.]"
+        )
+    working_dir_files = list_working_dir_files(var.my_WORKING_DIRECTORY)
+    inspected_sections: List[str] = []
+    seen_files = set()
+    seen_canvas_keys = set()
+
+    formatted_plan = _format_steps_for_prompt(
+        state.get("plan", []),
+        empty_label="(none — either initial turn or all planned steps have been executed)",
+    )
+    formatted_past_steps = _format_steps_for_prompt(
+        state.get("past_steps", []),
+        empty_label="(none yet)",
+        max_step_chars=MAX_PAST_STEP_CHARS,
+    )
+
+    for round_idx in range(MAX_SUPERVISOR_INSPECT_ROUNDS + 1):
+        if inspected_sections:
+            inspected_files_str = "\n\n".join(inspected_sections)
+            if len(inspected_files_str) > MAX_SUPERVISOR_INSPECTED_CHARS:
+                omitted_total = len(inspected_files_str) - MAX_SUPERVISOR_INSPECTED_CHARS
+                inspected_files_str = (
+                    inspected_files_str[:MAX_SUPERVISOR_INSPECTED_CHARS]
+                    + f"\n... [total inspected files truncated by {omitted_total} chars to stay within context budget]"
+                )
+        else:
+            inspected_files_str = "(none yet)"
+
+        is_final_round = round_idx == MAX_SUPERVISOR_INSPECT_ROUNDS
+        if is_final_round:
+            inspected_files_str += (
+                "\n\n[Note: Inspection round limit reached for this turn. "
+                "You must now choose action_type='plan' or action_type='response' using the verified data above.]"
+            )
+
+        invoke_input = {
+            **state,
+            "plan": formatted_plan,
+            "past_steps": formatted_past_steps,
+            "canvas_state": canvas_state,
+            "working_dir_files": working_dir_files,
+            "inspected_files": inspected_files_str,
+        }
+
+        active_chain = final_chain if (is_final_round and final_chain is not None) else chain
+        output = _invoke_supervisor_with_retry(
+            active_chain,
+            invoke_input,
+            name=name,
+            working_dir=var.my_WORKING_DIRECTORY,
+            seen_files=seen_files,
+            allow_read_files=not is_final_round,
+            user_input=state.get("input"),
+            pending_jobs=pending_jobs,
+        )
+
+        if output.action_type == "read_files":
+            if is_final_round:
+                raise ValueError(
+                    "Supervisor exceeded maximum file-inspection rounds without returning plan or response."
+                )
+
+            req_files = list(output.filenames or [])
+            req_keys = list(output.canvas_keys or [])
+            inspect_log = (
+                f"[Supervisor ReadFiles round {round_idx + 1}/{MAX_SUPERVISOR_INSPECT_ROUNDS}] "
+                f"reason={output.reason!r}, filenames={req_files}, canvas_keys={req_keys}"
+            )
+            print(inspect_log)
+            if var.my_SAVE_DIALOGUE:
+                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                    f.write(inspect_log + "\n")
+
+            used_chars = sum(len(s) for s in inspected_sections)
+            remaining_budget = max(1200, MAX_SUPERVISOR_INSPECTED_CHARS - used_chars)
+            new_item_count = (
+                sum(1 for f in req_files if f not in seen_files)
+                + sum(1 for k in req_keys if k not in seen_canvas_keys)
+            )
+            per_item_budget = max(
+                450,
+                min(6000, remaining_budget // max(1, new_item_count)),
+            )
+
+            for fname in req_files:
+                resolved_fname = fname
+                if (
+                    fname.strip().lower().endswith(".pwo")
+                    and not fname.strip().lower().endswith(".pwi.pwo")
+                    and var.my_WORKING_DIRECTORY
+                    and not os.path.isfile(os.path.join(var.my_WORKING_DIRECTORY, fname))
+                ):
+                    alt_pwo = fname[:-4] + ".pwi.pwo"
+                    if os.path.isfile(os.path.join(var.my_WORKING_DIRECTORY, alt_pwo)):
+                        resolved_fname = alt_pwo
+
+                if resolved_fname in seen_files or fname in seen_files:
+                    inspected_sections.append(f"--- File: {resolved_fname} ---\n(already inspected above)")
+                    continue
+                seen_files.add(fname)
+                seen_files.add(resolved_fname)
+                if resolved_fname.strip().lower().endswith(".pwo"):
+                    raw_content = read_working_file(
+                        resolved_fname,
+                        working_dir=var.my_WORKING_DIRECTORY,
+                        max_chars=200000,
+                    )
+                    if raw_content.startswith("Error:"):
+                        content = raw_content
+                    else:
+                        content = summarize_qe_pwo_text(
+                            raw_content,
+                            max_chars=min(1200, per_item_budget),
+                        )
+                else:
+                    content = read_working_file(
+                        resolved_fname,
+                        working_dir=var.my_WORKING_DIRECTORY,
+                        max_chars=per_item_budget,
+                    )
+                section = f"--- File: {resolved_fname} ---\n{content}\n--- End File: {resolved_fname} ---"
+                inspected_sections.append(section)
+                if var.my_SAVE_DIALOGUE:
+                    with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                        f.write(section + "\n")
+
+            for key in req_keys:
+                if key in seen_canvas_keys:
+                    inspected_sections.append(f"--- CANVAS['{key}'] ---\n(already inspected above)")
+                    continue
+                seen_canvas_keys.add(key)
+                value = str(CANVAS.read(key))
+                if len(value) > per_item_budget:
+                    value = value[:per_item_budget] + f"\n... [truncated {len(value) - per_item_budget} chars]"
+                section = f"--- CANVAS['{key}'] ---\n{value}\n--- End CANVAS['{key}'] ---"
+                inspected_sections.append(section)
+                if var.my_SAVE_DIALOGUE:
+                    with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                        f.write(section + "\n")
+            continue
+
+        if output.action_type == "response":
+            return {"response": output.response_text, "next": "FINISH"}
+
+        return {"plan": output.steps, "next": output.steps[0].agent}
+
+    raise ValueError("Supervisor failed to produce a plan or response.")

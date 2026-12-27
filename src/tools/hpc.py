@@ -111,7 +111,17 @@ def add_resource_suggestion(
     if not clean_input:
         return "Invalid qeInputFileName: empty filename provided."
 
+    orig_input_stem = None
     input_path = os.path.join(WORKING_DIRECTORY, clean_input)
+    if (
+        not os.path.isfile(input_path)
+        and not clean_input.endswith(".pwi")
+        and os.path.isfile(os.path.join(WORKING_DIRECTORY, f"{clean_input}.pwi"))
+    ):
+        orig_input_stem = clean_input
+        clean_input = f"{clean_input}.pwi"
+        input_path = os.path.join(WORKING_DIRECTORY, clean_input)
+
     if not os.path.isfile(input_path):
         available = sorted(
             f for f in os.listdir(WORKING_DIRECTORY)
@@ -177,6 +187,19 @@ def add_resource_suggestion(
         )
 
     clean_output = os.path.basename((outputFilename or "").strip())
+    if orig_input_stem:
+        if clean_output in (f"{orig_input_stem}.pwo", f"{orig_input_stem}.out"):
+            clean_output = f"{clean_input}.pwo"
+        clean_script = re.sub(
+            rf"(?<![A-Za-z0-9_.-]){re.escape(orig_input_stem)}\.pwo(?![A-Za-z0-9_.-])",
+            f"{clean_input}.pwo",
+            clean_script,
+        )
+        clean_script = re.sub(
+            rf"(?<![A-Za-z0-9_.-]){re.escape(orig_input_stem)}(?!\.pwi)(?![A-Za-z0-9_.-])",
+            clean_input,
+            clean_script,
+        )
     if clean_input.endswith(".pwi"):
         expected_output = f"{clean_input}.pwo"
         if not clean_output:

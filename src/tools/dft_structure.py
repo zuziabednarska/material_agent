@@ -690,6 +690,23 @@ def write_QE_script_w_ASE(
             f"but structure '{tmpinputAtomsDir}' only contains {present_elements} (missing {extra_elements}, nat={nat}). "
             "Check CANVAS and pass the structure file that actually contains all requested elements."
         )
+    looks_like_clean_slab = bool(re.search(r"\bclean\b", fname_lower)) or (
+        looks_like_slab and not looks_like_adsorbate and "substrate" in fname_lower
+    )
+    if looks_like_clean_slab and ntyp > 1:
+        avail_structs = []
+        if WORKING_DIRECTORY and os.path.isdir(WORKING_DIRECTORY):
+            for _r, _ds, _fs in os.walk(WORKING_DIRECTORY):
+                _ds[:] = sorted(d for d in _ds if not d.startswith(".") and d != "out")
+                for _fn in sorted(_fs):
+                    if _fn.lower().endswith((".xyz", ".traj")):
+                        avail_structs.append(os.path.relpath(os.path.join(_r, _fn), WORKING_DIRECTORY))
+        return (
+            f"Stoichiometry mismatch: filename '{filename}' implies a CLEAN slab without adsorbate, "
+            f"but '{tmpinputAtomsDir}' contains {ntyp} elements ({present_elements}, nat={nat})! "
+            f"Pass the clean substrate structure file (e.g., 'Pt/fcc111/substrate/input.traj') instead "
+            f"(existing structure files: {avail_structs})."
+        )
 
     filenameWDir = os.path.join(WORKING_DIRECTORY, filename)
     job_stem = _sanitize_qe_job_stem(filename)

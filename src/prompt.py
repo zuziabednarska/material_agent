@@ -93,9 +93,22 @@ def build_hpc_agent_prompt(config: Optional[Dict[str, Any]] = None) -> str:
     resources_desc = build_hpc_resources_description(config)
     qe_example = build_qe_submission_example(config)
     max_total_cores = cfg["max_nodes"] * cfg["max_cores_per_node"]
-    half_node_cores = max(2, cfg["max_cores_per_node"] // 2)
+    half_node_cores = min(max_total_cores, max(1, cfg["max_cores_per_node"] // 2))
     relax_runtime_min = min(240, cfg["max_runtime_minutes"])
     relax_runtime_max = min(360, cfg["max_runtime_minutes"])
+    if max_total_cores == 1:
+        sizing_rules = (
+            f"                   - This cluster runs GPU-accelerated Quantum ESPRESSO with 1 MPI rank per GPU: "
+            f"ALWAYS set `nnodes=1` and `ntasks=1` for every job (never request ntasks > 1). "
+            f"Use `runtime={cfg['default_runtime_minutes']}` for `calculation='scf'` / EOS / small jobs, "
+            f"and `runtime` between {relax_runtime_min} and {relax_runtime_max} minutes for slab `calculation='relax'` or `'vc-relax'`."
+        )
+    else:
+        sizing_rules = (
+            f"                   - Small `scf` bulk cells (`nat < 8` and `cell_volume_A3 < 1000`): `ntasks` matching `nat` (at least 2) and `runtime={cfg['default_runtime_minutes']}`.\n"
+            f"                   - Large simulation cells (`cell_volume_A3 >= 1000`, e.g., isolated molecules in large vacuum boxes even when `nat` is small): allocate at least `ntasks={half_node_cores}` (up to `{cfg['max_cores_per_node']}`, NEVER 2 cores) so `--mem-per-cpu={cfg['mem_per_cpu_mb']}M` provides enough RAM for the FFT grid without OOM.\n"
+            f"                   - Slabs/surfaces (`nat >= 8`): ALWAYS allocate a full node (`ntasks={cfg['max_cores_per_node']}`), using `runtime={cfg['default_runtime_minutes']}` for `calculation='scf'` convergence sweeps, and `runtime` between {relax_runtime_min} and {relax_runtime_max} minutes for `calculation='relax'` or `'vc-relax'` so multi-step BFGS optimization finishes without hitting wall-time."
+        )
 
     return f"""
             <Role>:
@@ -114,9 +127,7 @@ def build_hpc_agent_prompt(config: Optional[Dict[str, Any]] = None) -> str:
                 1. Always inspect and read the CANVAS first (`inspect_my_canvas`, `read_my_canvas`) to find the pending job list under `'ready_to_run_job_list'` (if empty, check `'scratch_job_list'`).
                 2. Use `read_job_input_file` to inspect each distinct `.pwi` system in the working directory and note `nat`, `calculation`, `cell_volume_A3`, and any `[RAM hint: ...]` line. For a homogeneous convergence/EOS sweep of the same system (identical prefix/atoms differing only in `k`/`ecutwfc`), reading one representative `.pwi` is sufficient so you stay concise and finish in one turn.
                 3. Choose `partition='{cfg['partition']}'`, `nnodes` (between 1 and {cfg['max_nodes']}), `ntasks` (positive integer NEVER exceeding {max_total_cores}), and `runtime` (positive integer in minutes, NEVER exceeding {cfg['max_runtime_minutes']}):
-                   - Small `scf` bulk cells (`nat < 8` and `cell_volume_A3 < 1000`): `ntasks` matching `nat` (at least 2) and `runtime={cfg['default_runtime_minutes']}`.
-                   - Large simulation cells (`cell_volume_A3 >= 1000`, e.g., isolated molecules in large vacuum boxes even when `nat` is small): allocate at least `ntasks={half_node_cores}` (up to `{cfg['max_cores_per_node']}`, NEVER 2 cores) so `--mem-per-cpu={cfg['mem_per_cpu_mb']}M` provides enough RAM for the FFT grid without OOM.
-                   - Slabs/surfaces (`nat >= 8`): ALWAYS allocate a full node (`ntasks={cfg['max_cores_per_node']}`), using `runtime={cfg['default_runtime_minutes']}` for `calculation='scf'` convergence sweeps, and `runtime` between {relax_runtime_min} and {relax_runtime_max} minutes for `calculation='relax'` or `'vc-relax'` so multi-step BFGS optimization finishes without hitting wall-time.
+{sizing_rules}
                 4. Call `add_resource_suggestion` for each job with `outputFilename='<qeInputFileName>.pwo'` and a clean `submissionScript` following the example above (NO `#SBATCH` lines).
                 5. Once resource suggestions are saved for all jobs in the assigned step, IMMEDIATELY call `submit_and_monitor_job(jobType='DFT')` in the SAME turn whenever the assigned step asks to submit or run jobs — do NOT stop with "ready to submit".
                 6. Once the assigned step is done (including monitoring completion if submission was requested), report a concise one-sentence summary starting with 'Intermediate Answer: ...' and stop immediately.

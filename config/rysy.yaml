@@ -1,14 +1,16 @@
-## ICM UW Rysy GPU cluster configuration template for DREAMS (no secrets/grant ID!)
-# Runs the local Apptainer Ollama server (`~/llm/containers/ollama.sif`) on the
-# allocated Rysy GPU node (`1x V100 32 GB` via `--constraint=volta32G` or `2x V100 16 GB`),
-# bound to `127.0.0.1:${PORT}` with `APPTAINERENV_OLLAMA_CONTEXT_LENGTH=16384`.
+## ICM UW Rysy 100% GPU cluster configuration template for DREAMS (no secrets/grant ID!)
+# Runs BOTH:
+#   1) Local Apptainer Ollama server (`~/llm/containers/ollama.sif`, 0.6.8) on 1x V100 32 GB
+#      (`--gres=gpu:volta:1 --constraint=volta32G`, `OLLAMA_CONTEXT_LENGTH=16384`), AND
+#   2) Nested Quantum ESPRESSO 7.2 GPU-accelerated subjobs (`gpu/espresso/7.2`, NVHPC 23.7 +
+#      CUDA 12.2, `mpirun -np 1`, `OMP_NUM_THREADS=1`) on 1x Tesla V100 (`--gres=gpu:volta:1`).
 #
 # Copy to gitignored `config/rysy.local.yaml` and fill in your private `HPC_ACCOUNT`
 # (or export `HPC_ACCOUNT` / let SLURM supply `$SLURM_JOB_ACCOUNT`), then submit via:
 #   sbatch slurm_rysy.sl
 #   sbatch slurm_rysy.sl --task userMessage_1
 #
-# Note: `LLM_BASE_URL` is normally injected dynamically by `slurm_rysy.sl` via the
+# Note: `LLM_BASE_URL` is injected dynamically by `slurm_rysy.sl` via the
 # `LLM_BASE_URL` / `OPENAI_BASE_URL` environment variable (`http://127.0.0.1:${PORT}/v1`).
 
 LLM_PROVIDER: 'ollama'
@@ -35,24 +37,22 @@ RUN_NAME: ''
 
 SAVE_DIALOGUE: true
 
-# ICM UW Rysy HPC / SLURM settings for nested compute jobs submitted by HPC_Agent.
-# Set private HPC_ACCOUNT in gitignored `config/rysy.local.yaml` or via env var.
-# Note: On Rysy, standard GPU grants submit to partition `gpu` (`rysy-n7` offers up to
-# `cpuonly:24` and `rysy-n9` up to `cpuonly:12`; installed `gpu/espresso/7.2` is
-# NVHPC GPU-enabled — verify CPU vs GPU GRES flags in `HPC_EXTRA_SBATCH` before
-# running full QE production sweeps on Rysy).
-HPC_CLUSTER_NAME: 'ICM UW Rysy'
+# ICM UW Rysy GPU HPC / SLURM settings for nested GPU Quantum ESPRESSO subjobs.
+# Each QE subjob runs 1 MPI rank bound to 1 dedicated Tesla V100 GPU (`--gres=gpu:volta:1`)
+# with `OMP_NUM_THREADS=1` (prevents OpenMP+OpenACC deadlock in NVHPC QE 7.2) and 16 GB host RAM.
+HPC_CLUSTER_NAME: 'ICM UW Rysy (GPU)'
 HPC_PARTITION: 'gpu'
 HPC_ACCOUNT: ''
 HPC_NODES_COUNT: 7
-HPC_MAX_CORES_PER_NODE: 24
+HPC_MAX_CORES_PER_NODE: 1
 HPC_MAX_NODES: 1
 HPC_NODE_MEMORY_GB: 370
-HPC_MEM_PER_CPU_MB: 4000
+HPC_MEM_PER_CPU_MB: 16000
 HPC_MAX_WALLTIME_HOURS: 48
 HPC_DEFAULT_RUNTIME_MINUTES: 60
 HPC_QE_LOAD_CMD: 'module use /apps/modulefiles/common /apps/modulefiles/gpu && module load gpu/espresso/7.2'
-HPC_MPI_CMD: 'mpirun'
+HPC_MPI_CMD: 'mpirun -np 1'
 HPC_EXTRA_SBATCH:
   - '--qos=normal'
+  - '--gres=gpu:volta:1'
 HPC_POLL_INTERVAL_SECONDS: 10

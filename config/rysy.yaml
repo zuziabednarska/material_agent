@@ -55,4 +55,5 @@ HPC_MPI_CMD: 'mpirun -np 1'
 HPC_EXTRA_SBATCH:
   - '--qos=normal'
   - '--gres=gpu:volta:1'
+  - '--constraint=volta32G'
 HPC_POLL_INTERVAL_SECONDS: 10

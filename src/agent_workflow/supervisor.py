@@ -27,6 +27,15 @@ MAX_SUPERVISOR_INSPECT_ROUNDS = 3
 MAX_SUPERVISOR_SCHEMA_RETRIES = 2
 MAX_SUPERVISOR_INSPECTED_CHARS = 12000
 MAX_PAST_STEP_CHARS = 800
+_LAST_DISPATCHED_STEP: dict = {}
+
+
+def _step_word_jaccard(text_a: str, text_b: str) -> float:
+    words_a = set(re.findall(r"[a-z0-9_.-]+", (text_a or "").lower()))
+    words_b = set(re.findall(r"[a-z0-9_.-]+", (text_b or "").lower()))
+    if not words_a or not words_b:
+        return 0.0
+    return len(words_a & words_b) / len(words_a | words_b)
 _ARTIFACT_FILENAME_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_./-]*\.(?:pwi|pwo|xyz|traj))(?![A-Za-z0-9_.-])",
     re.IGNORECASE,
@@ -143,6 +152,8 @@ def _validate_supervisor_action(
     user_input: Optional[str] = None,
     pending_jobs: Optional[List[str]] = None,
     finished_jobs: Optional[List[str]] = None,
+    last_dispatched: Optional[tuple] = None,
+    last_past_step: Optional[str] = None,
 ) -> None:
     """Validate a parsed flat :class:`Act` or :class:`FinalAct` decision.
 
@@ -175,6 +186,27 @@ def _validate_supervisor_action(
             )
         first_step_text = str(getattr(steps[0], "step", "") or "").strip()
         first_step_agent = getattr(steps[0], "agent", None)
+        if last_dispatched and last_past_step is not None:
+            prev_agent, prev_step_text = last_dispatched
+            prev_reply_lower = str(last_past_step).lower()
+            prev_failed = (
+                "job failed:" in prev_reply_lower
+                or "cannot complete" in prev_reply_lower
+                or "system verification warning" in prev_reply_lower
+            )
+            if (
+                not prev_failed
+                and first_step_agent == prev_agent
+                and not (first_step_agent == "HPC_Agent" and pending_jobs)
+                and _step_word_jaccard(first_step_text, prev_step_text) >= 0.72
+            ):
+                raise ValueError(
+                    f"Duplicate-step loop rejected: you JUST assigned this same step to {first_step_agent} "
+                    "on the previous turn and it already succeeded (see the latest entry in Past Steps). "
+                    "Do NOT repeat completed steps — advance directly to the next unexecuted step in "
+                    "Remaining Unexecuted Plan (e.g., find pseudopotentials, place adsorbate with "
+                    "add_myAdsorbate if missing, generate .pwi inputs, or submit pending jobs)."
+                )
         if first_step_agent == "HPC_Agent" and not pending_jobs and (
             finished_jobs or _PWO_OUTPUT_VERIFY_RE.search(first_step_text)
         ):
@@ -330,6 +362,8 @@ def _invoke_supervisor_with_retry(
     user_input: Optional[str] = None,
     pending_jobs: Optional[List[str]] = None,
     finished_jobs: Optional[List[str]] = None,
+    last_dispatched: Optional[tuple] = None,
+    last_past_step: Optional[str] = None,
 ):
     """Invoke ``active_chain`` with bounded retries on schema/grounding validation errors."""
     last_error = None
@@ -348,6 +382,8 @@ def _invoke_supervisor_with_retry(
                 user_input=user_input,
                 pending_jobs=pending_jobs,
                 finished_jobs=finished_jobs,
+                last_dispatched=last_dispatched,
+                last_past_step=last_past_step,
             )
             return output
         except (
@@ -524,6 +560,8 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             user_input=state.get("input"),
             pending_jobs=pending_jobs,
             finished_jobs=finished_jobs_list,
+            last_dispatched=_LAST_DISPATCHED_STEP.get(var.my_WORKING_DIRECTORY),
+            last_past_step=(state.get("past_steps")[-1].step if state.get("past_steps") else None),
         )
 
         if output.action_type == "read_files":
@@ -614,6 +652,10 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
         if output.action_type == "response":
             return {"response": output.response_text, "next": "FINISH"}
 
+        _LAST_DISPATCHED_STEP[var.my_WORKING_DIRECTORY] = (
+            output.steps[0].agent,
+            str(output.steps[0].step or "").strip(),
+        )
         return {"plan": output.steps, "next": output.steps[0].agent}
 
     raise ValueError("Supervisor failed to produce a plan or response.")

@@ -112,7 +112,7 @@ def create_planning_graph(config: dict) -> StateGraph:
         You don't have to use all the members, nor all the capabilities of the members.
         This plan should involve individual atomic tasks that, if executed correctly, will yield the correct answer. Do not add any superfluous steps.
         The result of the final step should be the final answer. Make sure that each step has all the information needed - do not skip steps.
-        Before any step that writes a Quantum ESPRESSO input script, always include an explicit step to create or locate the atomic structure file (e.g., `.xyz` or `.traj`) if no structure file exists yet in `<Working Directory Files>` or `<CANVAS State>`.
+        Before any step that writes a Quantum ESPRESSO input script, include an explicit step to create the atomic structure file (e.g., `.xyz` or `.traj`) ONLY if no structure file exists yet in `<Working Directory Files>` or `<CANVAS State>`. Once a `.xyz`/`.traj` file already appears in `<Working Directory Files>` or `<CANVAS State>`, NEVER add another step to create, locate, or verify it — use its EXACT filename from `<Working Directory Files>` and move straight to the next step.
 
         Running ensemble calculation with BEEF-vdW functional and analyzing the result can give you uncertainty information.
         To run ensemble calculation, with the same functional you need to first relax the structure, and then with the relaxed structure, use the BEEF-vdW functional and ensemble calculation to get the distribution of energies.

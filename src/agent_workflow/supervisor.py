@@ -89,6 +89,10 @@ _EXECUTION_OR_ANALYSIS_TASK_RE = re.compile(
     r"adsor[bp]tion|energ(?:y|ies)|find|determine|relax\w*|resolve|beef|uncertainty)\b",
     re.IGNORECASE,
 )
+_REDUNDANT_STRUCTURE_VERIFY_RE = re.compile(
+    r"^\s*(?:verify|confirm|ensure|check|locate)\b[^.\n]{0,120}\b(?:structure|\.xyz|\.traj)\b",
+    re.IGNORECASE,
+)
 
 
 def _is_script_only_task(user_input: Optional[str]) -> bool:
@@ -158,6 +162,24 @@ def _validate_supervisor_action(
                 f"action_type='plan' contains non-descriptive step(s) {short_steps}. "
                 "Write a clear, actionable English description for every step (not bare numbers like '1')."
             )
+        if working_dir and os.path.isdir(working_dir):
+            first_step_text = str(getattr(steps[0], "step", "") or "").strip()
+            existing_structs = sorted(
+                f for f in os.listdir(working_dir)
+                if os.path.isfile(os.path.join(working_dir, f))
+                and f.lower().endswith((".xyz", ".traj"))
+            )
+            if (
+                existing_structs
+                and _REDUNDANT_STRUCTURE_VERIFY_RE.search(first_step_text)
+                and not re.search(r"\b(?:generate|write|pseudopotential|submit|pwi|pwo|adsorbate|surface)\b", first_step_text, re.IGNORECASE)
+            ):
+                raise ValueError(
+                    f"Redundant structure-verification step rejected: structure file(s) {existing_structs} "
+                    "ALREADY exist in the working directory and on CANVAS. Do NOT add a step to verify/confirm/ensure "
+                    f"the structure file; use the exact existing filename ({existing_structs[0]}) and proceed directly "
+                    "to the next unexecuted step (e.g., find pseudopotential or generate .pwi inputs)."
+                )
     elif action_type == "response":
         response_text = (getattr(output, "response_text", "") or "").strip()
         if not response_text:

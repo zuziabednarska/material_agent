@@ -632,6 +632,47 @@ def write_QE_script_w_ASE(
             "Please call find_pseudopotential for each missing element and pass all elements in listofElements and ppfiles."
         )
 
+    # Physics-based stoichiometry guard: prevent accidentally writing a clean metal slab
+    # as an isolated adsorbate or as a slab+adsorbate system (e.g., forgetting add_myAdsorbate).
+    fname_lower = os.path.basename(filename).lower()
+    extra_elements = [el for el in listofElements if el not in present_elements]
+    looks_like_slab = bool(re.search(r"(?:slab|surface|substrate)", fname_lower))
+    looks_like_adsorbate = bool(re.search(r"(?:adsorb|with_|_co\b|\bco_|mol|gas|isolated)", fname_lower))
+    if looks_like_adsorbate and not looks_like_slab and nat >= 8:
+        avail_structs = []
+        if WORKING_DIRECTORY and os.path.isdir(WORKING_DIRECTORY):
+            for _r, _ds, _fs in os.walk(WORKING_DIRECTORY):
+                _ds[:] = sorted(d for d in _ds if not d.startswith(".") and d != "out")
+                for _fn in sorted(_fs):
+                    if _fn.lower().endswith((".xyz", ".traj")):
+                        avail_structs.append(os.path.relpath(os.path.join(_r, _fn), WORKING_DIRECTORY))
+        return (
+            f"Stoichiometry mismatch: filename '{filename}' looks like an isolated adsorbate molecule, "
+            f"but '{tmpinputAtomsDir}' contains {nat} atoms ({present_elements})! "
+            f"Pass the isolated adsorbate structure file instead (existing structure files: {avail_structs})."
+        )
+    if looks_like_slab and looks_like_adsorbate and (ntyp == 1 or extra_elements):
+        avail_structs = []
+        if WORKING_DIRECTORY and os.path.isdir(WORKING_DIRECTORY):
+            for _r, _ds, _fs in os.walk(WORKING_DIRECTORY):
+                _ds[:] = sorted(d for d in _ds if not d.startswith(".") and d != "out")
+                for _fn in sorted(_fs):
+                    if _fn.lower().endswith((".xyz", ".traj")):
+                        avail_structs.append(os.path.relpath(os.path.join(_r, _fn), WORKING_DIRECTORY))
+        return (
+            f"Stoichiometry mismatch: filename '{filename}' implies a combined slab+adsorbate system "
+            f"(requested elements {list(listofElements)}), but '{tmpinputAtomsDir}' only contains "
+            f"{present_elements} (nat={nat}, missing {extra_elements or 'adsorbate atoms'})! "
+            "You MUST call add_myAdsorbate(...) first to place the adsorbate on the slab and produce "
+            f"the combined slab+adsorbate .traj file, then pass THAT file here (existing structure files: {avail_structs})."
+        )
+    if extra_elements and looks_like_adsorbate:
+        return (
+            f"Stoichiometry mismatch: you requested elements {list(listofElements)} for '{filename}', "
+            f"but structure '{tmpinputAtomsDir}' only contains {present_elements} (missing {extra_elements}, nat={nat}). "
+            "Check CANVAS and pass the structure file that actually contains all requested elements."
+        )
+
     filenameWDir = os.path.join(WORKING_DIRECTORY, filename)
     job_stem = _sanitize_qe_job_stem(filename)
     effective_prefix = job_stem if (not prefix or prefix.strip() in {"qe", ""}) else prefix.strip()

@@ -197,11 +197,32 @@ def _validate_supervisor_action(
                 "'Submit and monitor all pending jobs in ready_to_run_job_list via SLURM'."
             )
         if working_dir and os.path.isdir(working_dir):
-            existing_structs = sorted(
-                f for f in os.listdir(working_dir)
-                if os.path.isfile(os.path.join(working_dir, f))
-                and f.lower().endswith((".xyz", ".traj"))
-            )
+            existing_structs = []
+            for _root, _dirs, _files in os.walk(working_dir):
+                _dirs[:] = sorted(d for d in _dirs if not d.startswith(".") and d != "out")
+                for _fn in sorted(_files):
+                    if _fn.lower().endswith((".xyz", ".traj")):
+                        existing_structs.append(os.path.relpath(os.path.join(_root, _fn), working_dir))
+            existing_structs.sort()
+            existing_surface_structs = [
+                f for f in existing_structs
+                if "substrate" in f.lower() or "surface" in f.lower() or "slab" in f.lower()
+            ]
+            if (
+                existing_surface_structs
+                and re.search(
+                    r"\b(?:create|build|generate|init(?:ialize)?|verify|confirm|ensure|check|locate)\b[^.\n]{0,120}\b(?:surface|slab|supercell|substrate)\b",
+                    first_step_text,
+                    re.IGNORECASE,
+                )
+                and not re.search(r"\b(?:pseudopotential|submit|pwi|pwo|adsorbate|molecule|convergence|eos|relax)\b", first_step_text, re.IGNORECASE)
+            ):
+                raise ValueError(
+                    f"Redundant surface-creation step rejected: surface structure file(s) {existing_surface_structs} "
+                    "ALREADY exist in the working directory and on CANVAS. Do NOT re-create or rename the surface; "
+                    f"use the exact existing path ({existing_surface_structs[0]}) and proceed directly to the next "
+                    "unexecuted step (e.g., find pseudopotential or generate .pwi inputs)."
+                )
             if (
                 existing_structs
                 and _REDUNDANT_STRUCTURE_VERIFY_RE.search(first_step_text)

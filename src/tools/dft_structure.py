@@ -495,6 +495,15 @@ def write_QE_script_w_ASE(
     if not isinstance(additional_input, dict):
         return "Invalid additional_input: must be a dictionary."
 
+    # Always write .pwi files flat in WORKING_DIRECTORY so add_resource_suggestion,
+    # submit_and_monitor_job, and pysqa (which operate on basenames in WORKING_DIRECTORY)
+    # always find them cleanly even if an LLM passed a subdirectory path like "adsorbates/CO_relax.pwi".
+    filename = os.path.basename((filename or "").strip())
+    if not filename:
+        return "Invalid filename: empty .pwi filename provided."
+    if not filename.endswith(".pwi"):
+        filename += ".pwi"
+
     if ibrav != 0:
         return (
             f"Invalid ibrav={ibrav}: ASE espresso-in writer only supports ibrav=0 "

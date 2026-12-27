@@ -1,0 +1,58 @@
+## ICM UW Rysy GPU cluster configuration template for DREAMS (no secrets/grant ID!)
+# Runs the local Apptainer Ollama server (`~/llm/containers/ollama.sif`) on the
+# allocated Rysy GPU node (`1x V100 32 GB` via `--constraint=volta32G` or `2x V100 16 GB`),
+# bound to `127.0.0.1:${PORT}` with `APPTAINERENV_OLLAMA_CONTEXT_LENGTH=16384`.
+#
+# Copy to gitignored `config/rysy.local.yaml` and fill in your private `HPC_ACCOUNT`
+# (or export `HPC_ACCOUNT` / let SLURM supply `$SLURM_JOB_ACCOUNT`), then submit via:
+#   sbatch slurm_rysy.sl
+#   sbatch slurm_rysy.sl --task userMessage_1
+#
+# Note: `LLM_BASE_URL` is normally injected dynamically by `slurm_rysy.sl` via the
+# `LLM_BASE_URL` / `OPENAI_BASE_URL` environment variable (`http://127.0.0.1:${PORT}/v1`).
+
+LLM_PROVIDER: 'ollama'
+LLM_MODEL: 'qwen3:30b-a3b-instruct-2507-q4_K_M'
+LLM_BASE_URL: ''
+LLM_API_KEY: ''
+LLM_TEMPERATURE: 0.0
+LLM_MAX_RETRIES: 2
+# Native non-thinking Instruct checkpoint (leave empty for qwen3:30b-a3b-instruct-2507-q4_K_M)
+LLM_REASONING_EFFORT: ''
+LLM_TIMEOUT: 180
+LLM_MAX_TOKENS: 2048
+
+# Default dry-run task without HPC/QE (`testMessage`)
+TASK_NAME: 'testMessage'
+
+# Pseudopotential directory (SSSP PBE Efficiency v1.3.0)
+PSEUDO_DIR: './pseudos'
+AUTO_DOWNLOAD_PSEUDOS: true
+
+# Base directory for non-destructive timestamped run folders
+RUNS_DIR: './runs'
+RUN_NAME: ''
+
+SAVE_DIALOGUE: true
+
+# ICM UW Rysy HPC / SLURM settings for nested compute jobs submitted by HPC_Agent.
+# Set private HPC_ACCOUNT in gitignored `config/rysy.local.yaml` or via env var.
+# Note: On Rysy, standard GPU grants submit to partition `gpu` (`rysy-n7` offers up to
+# `cpuonly:24` and `rysy-n9` up to `cpuonly:12`; installed `gpu/espresso/7.2` is
+# NVHPC GPU-enabled — verify CPU vs GPU GRES flags in `HPC_EXTRA_SBATCH` before
+# running full QE production sweeps on Rysy).
+HPC_CLUSTER_NAME: 'ICM UW Rysy'
+HPC_PARTITION: 'gpu'
+HPC_ACCOUNT: ''
+HPC_NODES_COUNT: 7
+HPC_MAX_CORES_PER_NODE: 24
+HPC_MAX_NODES: 1
+HPC_NODE_MEMORY_GB: 370
+HPC_MEM_PER_CPU_MB: 4000
+HPC_MAX_WALLTIME_HOURS: 48
+HPC_DEFAULT_RUNTIME_MINUTES: 60
+HPC_QE_LOAD_CMD: 'module use /apps/modulefiles/common /apps/modulefiles/gpu && module load gpu/espresso/7.2'
+HPC_MPI_CMD: 'srun'
+HPC_EXTRA_SBATCH:
+  - '--qos=normal'
+HPC_POLL_INTERVAL_SECONDS: 10

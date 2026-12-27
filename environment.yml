@@ -6,16 +6,32 @@ dependencies:
   - python=3.11.9
   - pip
   - setuptools<81
+  - numpy
+  - scipy
+  - pandas<3
+  - pymatgen
+  - matminer
+  - matplotlib
+  - pyyaml
+  - h5py
+  - ase
+  - pysqa
+  - executorlib
+  - pydantic
+  - tiktoken
+  - regex
+  - orjson
+  - zstandard
+  - aiohttp
+  - scikit-learn
+  - dscribe
+  - spglib
+  - joblib
+  - sqlalchemy
+  - pyzmq
+  - cloudpickle
   - pip:
       - langchain==0.3.27
       - langgraph==0.2.53
       - langchain-openai>=0.3.0,<0.4.0
-      - ase
-      - numpy
-      - pandas
-      - matplotlib
-      - pyyaml
-      - pysqa
       - autocat
-      - executorlib
-      - h5py

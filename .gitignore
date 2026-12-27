@@ -16,6 +16,7 @@ venv/
 .env.*
 config/local.yaml
 config/*.local.yaml
+slurm*.sl
 
 # DREAMS runtime outputs & local test artifacts
 log/

@@ -54,6 +54,11 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
           ``extra_body={"reasoning_effort": ...}`` (e.g. ``"none"`` for Qwen3
           or ``"low"`` for ``gpt-oss:20b`` on Ollama at ``temperature=0.0``).
 
+    Runtime environment overrides ``LLM_BASE_URL`` (or ``OPENAI_BASE_URL`` when
+    ``LLM_BASE_URL`` is unset in config) and ``LLM_MODEL`` / ``SUPERVISOR_MODEL`` /
+    ``WORKER_MODEL`` are also supported so batch jobs on GPU clusters (e.g. ICM Rysy)
+    can inject dynamic per-job local ports without editing YAML files.
+
     API keys can be provided in ``config["LLM_API_KEY"]`` or via standard
     environment variables (e.g.
     ``GROQ_API_KEY``, ``OPENAI_API_KEY``, ``LLM_API_KEY``). Local providers
@@ -85,13 +90,23 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
     max_tokens = config.get("LLM_MAX_TOKENS")
 
     role_key = f"{role.upper()}_MODEL"
-    model = config.get(role_key) or config.get("LLM_MODEL")
+    model = (
+        os.environ.get(role_key)
+        or config.get(role_key)
+        or os.environ.get("LLM_MODEL")
+        or config.get("LLM_MODEL")
+    )
     if not model:
         raise ValueError(
             f"No model configured for role '{role}'. Set 'LLM_MODEL' (or '{role_key}') in config."
         )
 
-    base_url = config.get("LLM_BASE_URL") or _DEFAULT_BASE_URLS.get(provider)
+    base_url = (
+        os.environ.get("LLM_BASE_URL")
+        or config.get("LLM_BASE_URL")
+        or os.environ.get("OPENAI_BASE_URL")
+        or _DEFAULT_BASE_URLS.get(provider)
+    )
     env_var = _ENV_API_KEYS.get(provider, "LLM_API_KEY")
     api_key = config.get("LLM_API_KEY") or os.environ.get(env_var)
     if not api_key and provider in {"ollama", "vllm"}:

@@ -14,7 +14,7 @@ from langgraph.prebuilt import create_react_agent
 from src import var
 from src.agent_workflow.schemas import Act, FinalAct, OPTIONS, PlanExecute, members
 from src.agent_workflow.supervisor import supervisor_chain_node
-from src.agent_workflow.worker import worker_agent_node
+from src.agent_workflow.worker import SingleToolNode, worker_agent_node
 from src.llm import get_llm
 from src.prompt import build_hpc_agent_prompt, dft_agent_prompt
 from src.tools import (
@@ -65,6 +65,7 @@ teamRestriction = """
     - Cannot submit job to HPC
 <HPC Agent>:
     - Cannot determine the best parameters from convergence test result
+    - Cannot read or verify .pwo output files and cannot run DFT post-processing (do NOT assign HPC_Agent when ready_to_run_job_list is empty)
 """
 
 
@@ -105,7 +106,7 @@ def create_planning_graph(config: dict) -> StateGraph:
 <Objective>
     Given the user request and the current workspace state below, return a flat JSON object (include all schema fields, using [] or "" for unused fields) choosing one of:
     - action_type="read_files" (with `filenames` and/or `canvas_keys` and `reason`) to inspect real files on disk or full CANVAS entries,
-    - action_type="plan" (with non-empty `steps`) to assign or update the remaining worker steps,
+    - action_type="plan" (with non-empty `steps`) to assign or update the remaining worker steps; EVERY item in `steps` MUST have a full English action sentence in `step` (e.g. step="Create initial BCC Li structure with a=3.451 A", agent="DFT_Agent") — NEVER put bare numbers like "1" or prefix with "[DFT_Agent]",
     - action_type="response" (with non-empty `response_text`) to end the workflow and return the final verified answer.
 <Instructions>:
     1.  If both Past Steps and Remaining Unexecuted Plan are empty (initial turn), come up with a simple, high-level plan based on the capability of the team listed here: {teamCapability} and the restrictions listed here: {teamRestriction}
@@ -197,8 +198,8 @@ Past Steps:
         analyze_BEEF_result,
     ]
     dft_agent = create_react_agent(
-        workerllm,
-        tools=dft_tools,
+        workerllm.bind_tools(dft_tools, parallel_tool_calls=False),
+        tools=SingleToolNode(dft_tools),
         state_modifier=dft_agent_prompt,
     )
     dft_node = functools.partial(worker_agent_node, agent=dft_agent, name="DFT_Agent", past_steps_list=PAST_STEPS)
@@ -213,8 +214,8 @@ Past Steps:
         submit_and_monitor_job,
     ]
     hpc_agent = create_react_agent(
-        workerllm,
-        tools=hpc_tools,
+        workerllm.bind_tools(hpc_tools, parallel_tool_calls=False),
+        tools=SingleToolNode(hpc_tools),
         state_modifier=build_hpc_agent_prompt(config),
     )
     hpc_node = functools.partial(worker_agent_node, agent=hpc_agent, name="HPC_Agent", past_steps_list=PAST_STEPS)

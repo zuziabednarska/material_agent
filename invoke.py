@@ -297,6 +297,8 @@ if __name__ == "__main__":
         "supervisor_model": config.get("SUPERVISOR_MODEL") or model_name,
         "worker_model": config.get("WORKER_MODEL") or model_name,
         "temperature": config.get("LLM_TEMPERATURE"),
+        "seed": config.get("LLM_SEED", 42 if float(config.get("LLM_TEMPERATURE", 0.0)) == 0.0 else None),
+        "single_tool_execution": True,
         "reasoning_effort": config.get("LLM_REASONING_EFFORT"),
         "pseudo_dir": config.get("PSEUDO_DIR"),
         "working_dir": WORKING_DIRECTORY,

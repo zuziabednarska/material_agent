@@ -88,6 +88,9 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
     reasoning_effort = config.get("LLM_REASONING_EFFORT")
     timeout = config.get("LLM_TIMEOUT")
     max_tokens = config.get("LLM_MAX_TOKENS")
+    seed = config.get("LLM_SEED")
+    if seed is None and temperature == 0.0:
+        seed = 42
 
     role_key = f"{role.upper()}_MODEL"
     model = (
@@ -127,6 +130,8 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
         kwargs["base_url"] = base_url
     if timeout:
         kwargs["timeout"] = float(timeout)
+    if seed is not None and str(seed).strip() != "":
+        kwargs["seed"] = int(seed)
     extra_body: Dict[str, Any] = {}
     if max_tokens:
         max_tokens_int = int(max_tokens)

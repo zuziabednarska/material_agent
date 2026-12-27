@@ -1,6 +1,14 @@
 """Single-step ReAct worker execution, streamed token telemetry, and tool-call retries."""
 
+import re
 import time
+from typing import Any, Union
+
+from langchain_core.messages import AnyMessage, ToolMessage
+from langchain_core.runnables import RunnableConfig
+from langgraph.prebuilt import ToolNode
+from langgraph.store.base import BaseStore
+from pydantic import BaseModel
 
 from openai import (
     APIConnectionError,
@@ -17,6 +25,59 @@ from src.myCANVAS import CANVAS
 from src.utils.tokens import record_token_usage
 
 MAX_WORKER_TOOL_RETRIES = 2
+MAX_WORKER_RECURSION_LIMIT = 80
+_HPC_SUBMIT_STEP_RE = re.compile(r"\b(?:submit|run|execute|launch|monitor)\b", re.IGNORECASE)
+
+
+class SingleToolNode(ToolNode):
+    '''Deterministic scientific ToolNode that executes AT MOST ONE tool per ReAct iteration.
+
+    Prevents parallel tool-calling race conditions (e.g., calling ``add_resource_suggestion``
+    and ``submit_and_monitor_job`` concurrently) and ensures the worker inspects each tool's
+    real observation before deciding the next action. If a model emits multiple tool calls in
+    one message despite ``parallel_tool_calls=False``, only ``tool_calls[0]`` executes on the
+    main thread and every subsequent call receives a schema-valid deferred ``ToolMessage``.
+    '''
+
+    def _func(
+        self,
+        input: Union[list[AnyMessage], dict[str, Any], BaseModel],
+        config: RunnableConfig,
+        *,
+        store: BaseStore,
+    ) -> Any:
+        tool_calls, output_type = self._parse_input(input, store)
+        if not tool_calls:
+            return [] if output_type == "list" else {self.messages_key: []}
+
+        first_call = tool_calls[0]
+        first_output = self._run_one(first_call, config)
+        outputs = [first_output]
+
+        if len(tool_calls) > 1:
+            deferred_names = [tc.get("name", "unknown") for tc in tool_calls[1:]]
+            notice = (
+                f"[SingleToolNode] Executed only tool_calls[0]={first_call.get('name')!r} "
+                f"and deferred {len(deferred_names)} parallel call(s): {deferred_names}"
+            )
+            print(notice)
+            if var.my_SAVE_DIALOGUE and var.my_WORKING_DIRECTORY:
+                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                    f.write(notice + "\n")
+            for tc in tool_calls[1:]:
+                outputs.append(
+                    ToolMessage(
+                        content=(
+                            "Deferred (not executed): scientific single-tool execution mode runs "
+                            f"ONE tool per step so you inspect the result of '{first_call.get('name')}' first. "
+                            f"Review the output above, then call '{tc.get('name')}' next if still needed."
+                        ),
+                        name=tc.get("name", ""),
+                        tool_call_id=tc["id"],
+                    )
+                )
+
+        return outputs if output_type == "list" else {self.messages_key: outputs}
 
 
 def print_stream(s, agent_name: str = "Worker"):
@@ -131,6 +192,7 @@ Background user request (reference only — do NOT complete the whole request in
 STRICT SCOPE RULE:
 - Perform ONLY the single assigned step above ("{task.step}").
 - Do NOT perform any of the deferred future steps listed above.
+- Call AT MOST ONE tool per response, inspect its returned output carefully, and only then decide your next tool call or Intermediate Answer.
 - NEVER fabricate or copy an experimental/initial number onto CANVAS without a real tool output; if a required DFT/HPC calculation output (.pwo) has not been executed yet, report that it must be submitted by HPC_Agent first.
 - If your assigned step asks to generate input files (e.g., convergence or EOS sweeps) and a prerequisite `.pwi` template is not on CANVAS yet, create that template yourself in this turn with `write_QE_script_w_ASE(..., ready_to_run_job=False)` before calling `generate_convergence_test` / `generate_eos_test` — NEVER ask HPC_Agent to generate `.pwi` files.
 - Record the output of this single step on CANVAS if applicable, then STOP immediately and reply with a single sentence starting with "Intermediate Answer: ...".
@@ -151,7 +213,7 @@ STRICT SCOPE RULE:
         try:
             for chunk in agent.stream(
                 {"messages": [("user", current_task_prompt)]},
-                {"configurable": {"thread_id": thread_id}, "recursion_limit": 1000},
+                {"configurable": {"thread_id": thread_id}, "recursion_limit": MAX_WORKER_RECURSION_LIMIT},
             ):
                 agent_response = next(iter(chunk.values()))
                 print_stream(agent_response, agent_name=name)
@@ -184,7 +246,16 @@ STRICT SCOPE RULE:
     if agent_response is None or "messages" not in agent_response or not agent_response["messages"]:
         raise RuntimeError(f"Worker {name} finished without producing any response messages.")
 
-    past_steps_list.append(myStep(step=agent_response["messages"][-1].content, agent=name))
+    final_worker_text = str(agent_response["messages"][-1].content or "")
+    if name == "HPC_Agent" and _HPC_SUBMIT_STEP_RE.search(str(task.step or "")):
+        remaining_ready = list(CANVAS.canvas.get("ready_to_run_job_list") or [])
+        if remaining_ready and "job failed:" not in final_worker_text.lower():
+            final_worker_text += (
+                f" [SYSTEM VERIFICATION WARNING: CANVAS['ready_to_run_job_list'] still contains "
+                f"{len(remaining_ready)} UNEXECUTED job(s): {remaining_ready}. "
+                "Do NOT treat these jobs as completed — re-assign HPC_Agent to submit and monitor them!]"
+            )
+    past_steps_list.append(myStep(step=final_worker_text, agent=name))
 
     return {
         "past_steps": past_steps_list,

@@ -191,8 +191,9 @@ def _validate_supervisor_action(
             and not re.search(r"\b(?:submit|run|execute|monitor)\b", first_step_text, re.IGNORECASE)
         ):
             raise ValueError(
-                f"Redundant input-verification step rejected: pending job(s) {list(pending_jobs)} are ALREADY "
-                "in CANVAS['ready_to_run_job_list']. Assign HPC_Agent directly to submit and monitor them."
+                f"Do NOT verify input files: {len(pending_jobs)} pending job(s) are ALREADY in "
+                "CANVAS['ready_to_run_job_list']. Make steps[0] assign HPC_Agent directly to "
+                "'Submit and monitor all pending jobs in ready_to_run_job_list via SLURM'."
             )
         if working_dir and os.path.isdir(working_dir):
             existing_structs = sorted(
@@ -364,7 +365,7 @@ def _invoke_supervisor_with_retry(
             else:
                 correction = (
                     "\n\n[Format Correction: Your previous JSON output failed "
-                    f"({type(exc).__name__}: {str(exc)[:200]}). Return a concise, non-repetitive flat JSON object "
+                    f"({type(exc).__name__}: {str(exc)[:600]}). Return a concise, non-repetitive flat JSON object "
                     "including all required keys (using [] or '' for unused fields) with "
                     "action_type='plan' (non-empty steps), "
                     "action_type='read_files' (non-empty filenames or canvas_keys), or "

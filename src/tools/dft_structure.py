@@ -130,10 +130,11 @@ def generate_myAdsorbate(symbols: Annotated[str, "Element symbols of the adsorba
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
 
     os.makedirs(os.path.join(WORKING_DIRECTORY, "adsorbates"), exist_ok=True)
+    clean_symbols = re.sub(r"[\s,;]+", "", symbols or "")
     try:
-        tmpAtoms = Atoms(symbols=symbols.strip(), positions=positions)
+        tmpAtoms = Atoms(symbols=clean_symbols, positions=positions)
     except Exception as exc:
-        return f"Failed to build adsorbate '{symbols}' with positions={positions}: {exc}"
+        return f"Failed to build adsorbate '{symbols}' (normalized '{clean_symbols}') with positions={positions}: {type(exc).__name__}: {exc}"
     tmpAtoms.center(vacuum=10.0)
     out_path = os.path.join(WORKING_DIRECTORY, "adsorbates", clean_name)
     write(out_path, tmpAtoms)
@@ -205,6 +206,18 @@ def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure
                 p = cval.strip()
         if not p.startswith(DirOfInterests) and not p.startswith(f'./{DirOfInterests}') and not os.path.isabs(p):
             p = os.path.join(WORKING_DIRECTORY, p)
+        if not os.path.isfile(p) and WORKING_DIRECTORY and os.path.isdir(WORKING_DIRECTORY):
+            bname = os.path.basename(p)
+            ads_cand = os.path.join(WORKING_DIRECTORY, "adsorbates", bname)
+            if os.path.isfile(ads_cand):
+                return ads_cand
+            matches = []
+            for _r, _ds, _fs in os.walk(WORKING_DIRECTORY):
+                _ds[:] = [d for d in _ds if not d.startswith(".") and d != "out"]
+                if bname in _fs:
+                    matches.append(os.path.join(_r, bname))
+            if len(matches) == 1:
+                return matches[0]
         return p
 
     resolved_surface = _resolve_traj(mySurfacePath)
@@ -587,6 +600,11 @@ def write_QE_script_w_ASE(
             and not resolved_path.startswith(WORKING_DIRECTORY)
         ):
             resolved_path = os.path.join(WORKING_DIRECTORY, resolved_path)
+    if not os.path.isfile(resolved_path) and WORKING_DIRECTORY and os.path.isdir(WORKING_DIRECTORY):
+        _bname = os.path.basename(resolved_path)
+        _ads_cand = os.path.join(WORKING_DIRECTORY, "adsorbates", _bname)
+        if os.path.isfile(_ads_cand):
+            resolved_path = _ads_cand
 
     if os.path.isdir(resolved_path):
         return (

@@ -91,6 +91,7 @@ _EXECUTION_OR_ANALYSIS_TASK_RE = re.compile(
 )
 _REDUNDANT_STRUCTURE_VERIFY_RE = re.compile(
     r"\b(?:verify|confirm|ensure|check|locate)\b[^.\n]{0,120}\b(?:structure|\.xyz|\.traj)\b"
+    r"|\b(?:create|build|generate|init(?:ialize)?)\b[^.\n]{0,120}\b(?:initial|bulk|crystal|fcc|bcc|hcp)\b[^.\n]{0,80}\b(?:structure|\.xyz|\.traj)\b"
     r"|\b(?:create|build|generate)\b[^.\n]{0,120}\b(?:structure|\.xyz|\.traj)\b[^.\n]{0,60}\bif\s+not\s+already\b",
     re.IGNORECASE,
 )
@@ -204,7 +205,7 @@ def _validate_supervisor_action(
             if (
                 existing_structs
                 and _REDUNDANT_STRUCTURE_VERIFY_RE.search(first_step_text)
-                and not re.search(r"\b(?:pseudopotential|submit|pwi|pwo|adsorbate|surface|slab|supercell|eos)\b", first_step_text, re.IGNORECASE)
+                and not re.search(r"\b(?:pseudopotential|submit|pwi|pwo|adsorbate|surface|slab|supercell|eos|molecule)\b", first_step_text, re.IGNORECASE)
             ):
                 raise ValueError(
                     f"Redundant structure-verification step rejected: structure file(s) {existing_structs} "

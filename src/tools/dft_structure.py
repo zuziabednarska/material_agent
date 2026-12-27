@@ -1012,11 +1012,11 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
         new_file_name = f'{tmpName}_k_{k}_ecutwfc_{ecutwfc_max}.pwi'
         lines = list(template_lines)
         for i, line in enumerate(lines):
-            if 'ecutwfc' in line:
+            if re.match(r"^\s*ecutwfc\s*=", line, re.IGNORECASE):
                 lines[i] = f'    ecutwfc = {ecutwfc_max},\n'
-            if 'ecutrho' in line:
+            elif re.match(r"^\s*ecutrho\s*=", line, re.IGNORECASE):
                 lines[i] = f"    ecutrho = {ecutwfc_max * rho_mult},\n"
-            if 'K_POINTS' in line:
+            elif re.match(r"^\s*K_POINTS\b", line, re.IGNORECASE):
                 lines[i + 1] = ' '.join(map(str, kpoints)) + ' 0 0 0' + '\n'
 
         lines = _rewrite_qe_control_isolation(
@@ -1042,11 +1042,11 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
         new_file_name = f'{tmpName}_k_{kspacing_min}_ecutwfc_{e}.pwi'
         lines = list(template_lines)
         for i, line in enumerate(lines):
-            if 'ecutwfc' in line:
+            if re.match(r"^\s*ecutwfc\s*=", line, re.IGNORECASE):
                 lines[i] = f'    ecutwfc = {e},\n'
-            if 'ecutrho' in line:
+            elif re.match(r"^\s*ecutrho\s*=", line, re.IGNORECASE):
                 lines[i] = f"    ecutrho = {e * rho_mult},\n"
-            if 'K_POINTS' in line:
+            elif re.match(r"^\s*K_POINTS\b", line, re.IGNORECASE):
                 lines[i + 1] = ' '.join(map(str, kpoints)) + ' 0 0 0' + '\n'
 
         lines = _rewrite_qe_control_isolation(
@@ -1144,15 +1144,15 @@ def generate_eos_test(
         new_file_name = f"{prefix}_{scale_val}.pwi"
         lines = list(template_lines)
         for i, line in enumerate(lines):
-            if 'ecutwfc' in line:
+            if re.match(r"^\s*ecutwfc\s*=", line, re.IGNORECASE):
                 lines[i] = f"    ecutwfc = {ecutwfc},\n"
-            if 'ecutrho' in line:
+            elif re.match(r"^\s*ecutrho\s*=", line, re.IGNORECASE):
                 lines[i] = f"    ecutrho = {ecutwfc * rho_mult},\n"
-            if 'CELL_PARAMETERS' in line:
+            elif re.match(r"^\s*CELL_PARAMETERS\b", line, re.IGNORECASE):
                 lines[i + 1] = f"{cell[0][0]*scale_val} {cell[0][1]*scale_val} {cell[0][2]*scale_val}\n"
                 lines[i + 2] = f"{cell[1][0]*scale_val} {cell[1][1]*scale_val} {cell[1][2]*scale_val}\n"
                 lines[i + 3] = f"{cell[2][0]*scale_val} {cell[2][1]*scale_val} {cell[2][2]*scale_val}\n"
-            if 'K_POINTS' in line:
+            elif re.match(r"^\s*K_POINTS\b", line, re.IGNORECASE):
                 lines[i + 1] = f"{kpoints[0]} {kpoints[1]} {kpoints[2]} 0 0 0\n"
 
         lines = _scale_qe_atomic_positions(lines, scale_val)
@@ -1161,6 +1161,7 @@ def generate_eos_test(
             job_stem=_sanitize_qe_job_stem(new_file_name),
             working_directory=WORKING_DIRECTORY,
             force_disk_io_none=True,
+            force_calculation_scf=True,
         )
 
         job_list.append(new_file_name)

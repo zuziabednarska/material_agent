@@ -20,7 +20,12 @@ OPTIONS = members
 class myStep(BaseModel):
     """Single atomic step in the execution plan."""
 
-    step: str = Field(description="Single atomic step to perform.")
+    step: str = Field(
+        description=(
+            "Clear, self-contained English description of this single atomic step "
+            "(never a bare number like '1', and do not prefix with '[DFT_Agent]' or step numbers)."
+        )
+    )
     agent: Literal["DFT_Agent", "HPC_Agent"] = Field(
         description=f"Agent to perform the step. Must be one of {members}."
     )

@@ -90,7 +90,16 @@ _EXECUTION_OR_ANALYSIS_TASK_RE = re.compile(
     re.IGNORECASE,
 )
 _REDUNDANT_STRUCTURE_VERIFY_RE = re.compile(
-    r"^\s*(?:verify|confirm|ensure|check|locate)\b[^.\n]{0,120}\b(?:structure|\.xyz|\.traj)\b",
+    r"\b(?:verify|confirm|ensure|check|locate)\b[^.\n]{0,120}\b(?:structure|\.xyz|\.traj)\b"
+    r"|\b(?:create|build|generate)\b[^.\n]{0,120}\b(?:structure|\.xyz|\.traj)\b[^.\n]{0,60}\bif\s+not\s+already\b",
+    re.IGNORECASE,
+)
+_REDUNDANT_INPUT_VERIFY_RE = re.compile(
+    r"\b(?:verify|confirm|check|ensure)\b[^.\n]{0,120}\b(?:input\s+files?|ready\s+for\s+submission|\.pwi)\b",
+    re.IGNORECASE,
+)
+_PWO_OUTPUT_VERIFY_RE = re.compile(
+    r"\b(?:verify|confirm|check|ensure|inspect|read)\b[^.\n]{0,120}\b(?:output\s+files?|\.pwo|completed\s+successfully|energy\s+data)\b",
     re.IGNORECASE,
 )
 
@@ -132,6 +141,7 @@ def _validate_supervisor_action(
     allow_read_files: bool = True,
     user_input: Optional[str] = None,
     pending_jobs: Optional[List[str]] = None,
+    finished_jobs: Optional[List[str]] = None,
 ) -> None:
     """Validate a parsed flat :class:`Act` or :class:`FinalAct` decision.
 
@@ -162,8 +172,29 @@ def _validate_supervisor_action(
                 f"action_type='plan' contains non-descriptive step(s) {short_steps}. "
                 "Write a clear, actionable English description for every step (not bare numbers like '1')."
             )
+        first_step_text = str(getattr(steps[0], "step", "") or "").strip()
+        first_step_agent = getattr(steps[0], "agent", None)
+        if first_step_agent == "HPC_Agent" and not pending_jobs and (
+            finished_jobs or _PWO_OUTPUT_VERIFY_RE.search(first_step_text)
+        ):
+            raise ValueError(
+                "Invalid HPC_Agent delegation: CANVAS 'ready_to_run_job_list' is EMPTY "
+                "(all submitted jobs are already in 'finished_job_list' with completed .pwo outputs on disk), "
+                "and HPC_Agent has no tool to read .pwo files or perform DFT analysis. "
+                "Assign DFT_Agent directly to the next analysis/input-generation step "
+                "(e.g., get_kspacing_ecutwfc, generate_eos_test, calculate_lc, calculate_adsorption_energy) "
+                "or use action_type='read_files' yourself."
+            )
+        if (
+            pending_jobs
+            and _REDUNDANT_INPUT_VERIFY_RE.search(first_step_text)
+            and not re.search(r"\b(?:submit|run|execute|monitor)\b", first_step_text, re.IGNORECASE)
+        ):
+            raise ValueError(
+                f"Redundant input-verification step rejected: pending job(s) {list(pending_jobs)} are ALREADY "
+                "in CANVAS['ready_to_run_job_list']. Assign HPC_Agent directly to submit and monitor them."
+            )
         if working_dir and os.path.isdir(working_dir):
-            first_step_text = str(getattr(steps[0], "step", "") or "").strip()
             existing_structs = sorted(
                 f for f in os.listdir(working_dir)
                 if os.path.isfile(os.path.join(working_dir, f))
@@ -172,12 +203,12 @@ def _validate_supervisor_action(
             if (
                 existing_structs
                 and _REDUNDANT_STRUCTURE_VERIFY_RE.search(first_step_text)
-                and not re.search(r"\b(?:generate|write|pseudopotential|submit|pwi|pwo|adsorbate|surface)\b", first_step_text, re.IGNORECASE)
+                and not re.search(r"\b(?:pseudopotential|submit|pwi|pwo|adsorbate|surface|slab|supercell|eos)\b", first_step_text, re.IGNORECASE)
             ):
                 raise ValueError(
                     f"Redundant structure-verification step rejected: structure file(s) {existing_structs} "
                     "ALREADY exist in the working directory and on CANVAS. Do NOT add a step to verify/confirm/ensure "
-                    f"the structure file; use the exact existing filename ({existing_structs[0]}) and proceed directly "
+                    f"or re-create the structure file; use the exact existing filename ({existing_structs[0]}) and proceed directly "
                     "to the next unexecuted step (e.g., find pseudopotential or generate .pwi inputs)."
                 )
     elif action_type == "response":
@@ -275,6 +306,7 @@ def _invoke_supervisor_with_retry(
     allow_read_files: bool = True,
     user_input: Optional[str] = None,
     pending_jobs: Optional[List[str]] = None,
+    finished_jobs: Optional[List[str]] = None,
 ):
     """Invoke ``active_chain`` with bounded retries on schema/grounding validation errors."""
     last_error = None
@@ -292,6 +324,7 @@ def _invoke_supervisor_with_retry(
                 allow_read_files=allow_read_files,
                 user_input=user_input,
                 pending_jobs=pending_jobs,
+                finished_jobs=finished_jobs,
             )
             return output
         except (
@@ -467,6 +500,7 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             allow_read_files=not is_final_round,
             user_input=state.get("input"),
             pending_jobs=pending_jobs,
+            finished_jobs=finished_jobs_list,
         )
 
         if output.action_type == "read_files":

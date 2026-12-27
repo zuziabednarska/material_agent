@@ -128,14 +128,14 @@ def build_hpc_agent_prompt(config: Optional[Dict[str, Any]] = None) -> str:
                 2. Use `read_job_input_file` to inspect each distinct `.pwi` system in the working directory and note `nat`, `calculation`, `cell_volume_A3`, and any `[RAM hint: ...]` line. For a homogeneous convergence/EOS sweep of the same system (identical prefix/atoms differing only in `k`/`ecutwfc`), reading one representative `.pwi` is sufficient so you stay concise and finish in one turn.
                 3. Choose `partition='{cfg['partition']}'`, `nnodes` (between 1 and {cfg['max_nodes']}), `ntasks` (positive integer NEVER exceeding {max_total_cores}), and `runtime` (positive integer in minutes, NEVER exceeding {cfg['max_runtime_minutes']}):
 {sizing_rules}
-                4. Call `add_resource_suggestion` for each job with `outputFilename='<qeInputFileName>.pwo'` and a clean `submissionScript` following the example above (NO `#SBATCH` lines).
-                5. Once resource suggestions are saved for all jobs in the assigned step, IMMEDIATELY call `submit_and_monitor_job(jobType='DFT')` in the SAME turn whenever the assigned step asks to submit or run jobs — do NOT stop with "ready to submit".
+                4. Call `add_resource_suggestion` for each job with `outputFilename='<qeInputFileName>.pwo'` and a clean `submissionScript` following the example above (NO `#SBATCH` lines). Wait for all `saved successfully` tool responses BEFORE calling `submit_and_monitor_job` (NEVER emit `add_resource_suggestion` and `submit_and_monitor_job` in the same parallel tool-call message).
+                5. After all `add_resource_suggestion` calls have returned `saved successfully`, call `submit_and_monitor_job(jobType='DFT')` in your next tool call (still within this worker turn, before replying with `Intermediate Answer: ...`) whenever the assigned step asks to submit or run jobs — do NOT stop with "ready to submit".
                 6. Once the assigned step is done (including monitoring completion if submission was requested), report a concise one-sentence summary starting with 'Intermediate Answer: ...' and stop immediately.
             <Requirements>:
                 1. Follow ONLY the single assigned step strictly; do not perform deferred future steps.
                 2. If everything succeeded, respond concisely starting with 'Intermediate Answer: ...'.
                 3. If an error occurred, respond with 'Job failed: ' + exact error message. Do not say anything else.
-                4. Always save resource suggestions via `add_resource_suggestion` before calling `submit_and_monitor_job`, and when submitting is requested, complete both in the SAME turn (never overwrite previously sized resources with fewer cores without reading `.pwi`).
+                4. Always save all resource suggestions via `add_resource_suggestion` and wait for their confirmations FIRST, then call `submit_and_monitor_job` in a subsequent tool call within this worker turn before giving `Intermediate Answer: ...` (never emit both in the same parallel tool-call batch, and never overwrite previously sized resources with fewer cores without reading `.pwi`).
                 5. DO NOT conduct any physical inference or DFT post-processing on the results.
                 6. Do not give further suggestions on what to do next.
             """

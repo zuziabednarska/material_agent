@@ -7,6 +7,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import time
 from copy import deepcopy
 from typing import Annotated, Dict, List, Optional
@@ -83,6 +84,9 @@ def read_job_input_file(
             summary_prefix = ""
 
     return f"{summary_prefix}{content}"
+
+
+_RESOURCE_DB_LOCK = threading.Lock()
 
 
 @tool
@@ -239,10 +243,10 @@ def add_resource_suggestion(
     }
 
     db_file = os.path.join(WORKING_DIRECTORY, "resource_suggestions.db")
-    if not os.path.exists(db_file):
-        initialize_database(db_file)
-
-    add_to_database(new_resource_dict, db_file)
+    with _RESOURCE_DB_LOCK:
+        if not os.path.exists(db_file):
+            initialize_database(db_file)
+        add_to_database(new_resource_dict, db_file)
 
     floor_str = f"; safety floor applied: {', '.join(floor_notes)}" if floor_notes else ""
     return (
@@ -570,11 +574,12 @@ def submit_and_monitor_job(
         return "Resource suggestion file not found, please use the add_resource_suggestion tool to add the resource suggestion"
 
     job_list = []
-    conn = sqlite3.connect(db_file)
-    cursor = conn.cursor()
-    cursor.execute("SELECT * FROM resources")
-    rows = cursor.fetchall()
-    conn.close()
+    with _RESOURCE_DB_LOCK:
+        conn = sqlite3.connect(db_file, timeout=30.0)
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM resources")
+        rows = cursor.fetchall()
+        conn.close()
 
     resource_dict = {}
     for row in rows:

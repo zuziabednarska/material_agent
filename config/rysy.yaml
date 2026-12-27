@@ -52,7 +52,7 @@ HPC_MEM_PER_CPU_MB: 4000
 HPC_MAX_WALLTIME_HOURS: 48
 HPC_DEFAULT_RUNTIME_MINUTES: 60
 HPC_QE_LOAD_CMD: 'module use /apps/modulefiles/common /apps/modulefiles/gpu && module load gpu/espresso/7.2'
-HPC_MPI_CMD: 'srun'
+HPC_MPI_CMD: 'mpirun'
 HPC_EXTRA_SBATCH:
   - '--qos=normal'
 HPC_POLL_INTERVAL_SECONDS: 10

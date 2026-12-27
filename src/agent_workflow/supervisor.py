@@ -80,6 +80,25 @@ _ADSORPTION_ENERGY_TASK_RE = re.compile(
     r"\b(?:adsor[bp]tion|binding|chemisorption)\s+energ(?:y|ies)\b",
     re.IGNORECASE,
 )
+_SCRIPT_GENERATION_RE = re.compile(
+    r"\b(?:generate|write|create)\b[^.\n]{0,80}\b(?:input\s+script|input\s+file|script|\.pwi)\b",
+    re.IGNORECASE,
+)
+_EXECUTION_OR_ANALYSIS_TASK_RE = re.compile(
+    r"\b(?:run|submit|slurm|calculat\w*|comput\w*|converg\w*|eos|latti[ce]*\s+constant|"
+    r"adsor[bp]tion|energ(?:y|ies)|find|determine|relax\w*|resolve|beef|uncertainty)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_script_only_task(user_input: Optional[str]) -> bool:
+    """Return True when the user asked only to generate an input script without running HPC jobs."""
+    if not user_input:
+        return False
+    return bool(
+        _SCRIPT_GENERATION_RE.search(user_input)
+        and not _EXECUTION_OR_ANALYSIS_TASK_RE.search(user_input)
+    )
 
 
 def _has_completed_vcrelax_output(working_dir: str) -> bool:
@@ -130,8 +149,15 @@ def _validate_supervisor_action(
     """
     action_type = getattr(output, "action_type", None)
     if action_type == "plan":
-        if not getattr(output, "steps", None):
+        steps = getattr(output, "steps", None)
+        if not steps:
             raise ValueError("action_type='plan' requires a non-empty 'steps' list.")
+        short_steps = [s.step for s in steps if len(str(getattr(s, "step", "") or "").strip()) < 5]
+        if short_steps:
+            raise ValueError(
+                f"action_type='plan' contains non-descriptive step(s) {short_steps}. "
+                "Write a clear, actionable English description for every step (not bare numbers like '1')."
+            )
     elif action_type == "response":
         response_text = (getattr(output, "response_text", "") or "").strip()
         if not response_text:
@@ -342,7 +368,8 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             f.write("\n")
 
     canvas_state = CANVAS.snapshot()
-    pending_jobs = list(CANVAS.canvas.get("ready_to_run_job_list") or [])
+    raw_pending_jobs = list(CANVAS.canvas.get("ready_to_run_job_list") or [])
+    pending_jobs = [] if _is_script_only_task(state.get("input")) else raw_pending_jobs
     if pending_jobs:
         canvas_state += (
             f"\n[ALERT: ready_to_run_job_list has {len(pending_jobs)} UNEXECUTED job(s): {pending_jobs}. "

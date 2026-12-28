@@ -36,6 +36,32 @@ def _step_word_jaccard(text_a: str, text_b: str) -> float:
     if not words_a or not words_b:
         return 0.0
     return len(words_a & words_b) / len(words_a | words_b)
+
+
+_CONFIG_SITE_RE = re.compile(r"\b(fcc|hcp|ontop|on-top|top|bridge)\b", re.IGNORECASE)
+_CONFIG_ORIENT_RE = re.compile(
+    r"\b(0|90|180|270|up|upright|down|inverted|horizontal|vertical|c-down|o-down|flat|tilted)\b",
+    re.IGNORECASE,
+)
+
+
+def _steps_differ_in_config_target(text_a: str, text_b: str) -> bool:
+    """Return True when two superficially similar steps target different adsorption
+    sites, orientations/angles, or explicit artifact filenames (e.g., fcc 0 vs 90 deg)."""
+    def _norm_tokens(pattern, txt):
+        return {m.lower().replace("on-top", "ontop") for m in pattern.findall(txt or "")}
+
+    sites_a, sites_b = _norm_tokens(_CONFIG_SITE_RE, text_a), _norm_tokens(_CONFIG_SITE_RE, text_b)
+    if (sites_a or sites_b) and sites_a != sites_b:
+        return True
+    ori_a, ori_b = _norm_tokens(_CONFIG_ORIENT_RE, text_a), _norm_tokens(_CONFIG_ORIENT_RE, text_b)
+    if (ori_a or ori_b) and ori_a != ori_b:
+        return True
+    files_a = {m.lower() for m in _ARTIFACT_FILENAME_RE.findall(text_a or "")}
+    files_b = {m.lower() for m in _ARTIFACT_FILENAME_RE.findall(text_b or "")}
+    if (files_a or files_b) and files_a != files_b:
+        return True
+    return False
 _ARTIFACT_FILENAME_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_./-]*\.(?:pwi|pwo|xyz|traj))(?![A-Za-z0-9_.-])",
     re.IGNORECASE,
@@ -199,6 +225,7 @@ def _validate_supervisor_action(
                 and first_step_agent == prev_agent
                 and not (first_step_agent == "HPC_Agent" and pending_jobs)
                 and _step_word_jaccard(first_step_text, prev_step_text) >= 0.72
+                and not _steps_differ_in_config_target(first_step_text, prev_step_text)
             ):
                 raise ValueError(
                     f"Duplicate-step loop rejected: you JUST assigned this same step to {first_step_agent} "
@@ -247,7 +274,7 @@ def _validate_supervisor_action(
                     first_step_text,
                     re.IGNORECASE,
                 )
-                and not re.search(r"\b(?:pseudopotential|submit|pwi|pwo|adsorbate|molecule|convergence|eos|relax)\b", first_step_text, re.IGNORECASE)
+                and not re.search(r"\b(?:pseudopotential|submit|pwi|pwo|adsorbate|adsorb|molecule|convergence|eos|relax|ontop|on-top|bridge|hcp|site|rotat|orient)\b", first_step_text, re.IGNORECASE)
             ):
                 raise ValueError(
                     f"Redundant surface-creation step rejected: surface structure file(s) {existing_surface_structs} "

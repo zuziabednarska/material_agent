@@ -251,6 +251,28 @@ STRICT SCOPE RULE:
             ):
                 agent_response = next(iter(chunk.values()))
                 print_stream(agent_response, agent_name=name)
+            _raw_txt = (
+                str(agent_response["messages"][-1].content or "")
+                if agent_response and agent_response.get("messages")
+                else ""
+            )
+            if "<tool_call>" in _raw_txt and attempt < MAX_WORKER_TOOL_RETRIES:
+                _warn = (
+                    f"[{name} tool-call attempt {attempt + 1}/{max_attempts}] "
+                    "Unparsed raw <tool_call> detected in model text (likely invalid JSON such as single quotes); retrying."
+                )
+                print(_warn)
+                if var.my_SAVE_DIALOGUE and var.my_WORKING_DIRECTORY:
+                    with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                        f.write(_warn + "\n")
+                current_task_prompt = (
+                    task_formatted
+                    + "\n\n[Tool-Call Format Correction: Your previous response leaked raw `<tool_call>` text "
+                    "because the JSON arguments were invalid (for example, single quotes like 'x' or 'y' "
+                    "instead of valid JSON double quotes "x" or "y", e.g. `rotations=[[180.0, "x"]]`). "
+                    "Emit a valid structured tool call using strictly DOUBLE quotes in JSON arguments!]"
+                )
+                continue
             break
         except (
             BadRequestError,

@@ -578,6 +578,26 @@ def write_QE_script_w_ASE(
                 candidate_path = flat_candidate
         if not cleaned_pseudo or not os.path.isfile(candidate_path) or os.path.getsize(candidate_path) == 0:
             return f"Invalid pseudopotential file: {pseudo}. Make sure to supply the correct pseudopotential file name."
+        # Strict physical guard: verify that the UPF file actually belongs to `element`
+        # (prevents silent scientific corruption such as assigning C.upf to O in CO!).
+        upf_elem = _extract_element_from_upf(cleaned_pseudo)
+        if not upf_elem:
+            try:
+                with open(candidate_path, "r", encoding="utf-8", errors="ignore") as ufh:
+                    head = ufh.read(4096)
+                m_hdr = re.search(r'element\s*=\s*"\s*([A-Za-z]{1,2})\s*"', head)
+                if not m_hdr:
+                    m_hdr = re.search(r"^\s*([A-Za-z]{1,2})\s+Element\b", head, re.MULTILINE)
+                if m_hdr:
+                    upf_elem = m_hdr.group(1).strip().capitalize()
+            except OSError:
+                upf_elem = None
+        if upf_elem and upf_elem.lower() != str(element).strip().lower():
+            return (
+                f"Pseudopotential element mismatch: element '{element}' was assigned '{cleaned_pseudo}', "
+                f"which belongs to element '{upf_elem}'! NEVER reuse another element's UPF file. "
+                f"Call find_pseudopotential('{element}') first and pass the matching UPF file for '{element}'."
+            )
         pseudopotentials[element] = cleaned_pseudo
 
     if not disk_io or disk_io == 'auto':

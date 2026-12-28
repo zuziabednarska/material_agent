@@ -14,7 +14,7 @@ CLI usage::
 
 Exit codes:
     0 — successfully extracted the last BFGS ``ATOMIC_POSITIONS`` block,
-        updated ``<input.pwi>`` in place (with ``restart_mode = \x27from_scratch\x27``
+        updated ``<input.pwi>`` in place (with ``restart_mode = 'from_scratch'``
         and preserved ``0 0 0`` constraints), and archived ``<output.pwo>``.
     1 — no usable ``ATOMIC_POSITIONS`` progress found in ``<output.pwo>``
         (do not retry).
@@ -83,8 +83,8 @@ def warm_restart_pwi_from_pwo(pwi_path: str, pwo_path: str, archive_path: str = 
     new_block = f"ATOMIC_POSITIONS ({unit})\n" + "\n".join(rebuilt_lines) + "\n"
     updated_pwi = pwi_text[:pwi_start] + new_block + pwi_text[pwi_end:]
     updated_pwi = re.sub(
-        r"(restart_mode\s*=\s*)[\x27\"][^\x27\"]*[\x27\"]",
-        r"\1\x27from_scratch\x27",
+        r"(restart_mode\s*=\s*)['\"][^'\"]*['\"]",
+        r"\1'from_scratch'",
         updated_pwi,
         flags=re.IGNORECASE,
     )

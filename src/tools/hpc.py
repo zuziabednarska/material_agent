@@ -885,7 +885,7 @@ def submit_and_monitor_job(
         if j not in finishedJobs:
             finishedJobs.append(j)
     CANVAS.canvas["finished_job_list"] = finishedJobs
-    CANVAS.write("ready_to_run_job_list", [], overwrite=True)
+    CANVAS.write("ready_to_run_job_list", list(notConvergedJobs), overwrite=True)
 
     diag = _format_failed_job_diagnostics(failed_entries) if failed_entries else ""
     if slurm_error_jobs:

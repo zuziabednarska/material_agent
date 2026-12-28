@@ -321,13 +321,27 @@ STRICT SCOPE RULE:
             if cf_norm not in post_rel_files and cf_base not in post_base_files:
                 if cf not in missing_claimed:
                     missing_claimed.append(cf)
+        new_rel_files = sorted(post_rel_files - pre_rel_files)
         new_files = sorted(post_base_files - pre_base_files)
         warnings_list = []
+        notes_list = []
         if missing_claimed:
-            warnings_list.append(
-                f"DFT_Agent claimed {missing_claimed} were created/saved, but they DO NOT EXIST on disk! "
-                f"(Actual files on disk matching .traj/.xyz/.pwi: {sorted(f for f in post_rel_files if f.endswith(('.traj', '.xyz', '.pwi')))})"
-            )
+            # If the worker genuinely created new artifact file(s) of the matching extension
+            # this turn and merely misstated the filename in prose (e.g., calling input.traj
+            # Pt_fcc111_slab.traj), emit a path correction note rather than telling Supervisor
+            # to re-run (which would clash with the redundant-surface guard).
+            claimed_exts = {os.path.splitext(cf)[1].lower() for cf in missing_claimed}
+            matching_new = [nf for nf in new_rel_files if os.path.splitext(nf)[1].lower() in claimed_exts]
+            if matching_new:
+                notes_list.append(
+                    f"[SYSTEM FILE PATH NOTE: The file(s) actually created on disk this turn are {matching_new} "
+                    f"(NOT {missing_claimed}). Do NOT re-create them — use the exact disk path(s) {matching_new} in subsequent steps.]"
+                )
+            else:
+                warnings_list.append(
+                    f"DFT_Agent claimed {missing_claimed} were created/saved, but they DO NOT EXIST on disk! "
+                    f"(Actual files on disk matching .traj/.xyz/.pwi: {sorted(f for f in post_rel_files if f.endswith(('.traj', '.xyz', '.pwi')))})"
+                )
         step_str = str(task.step or "")
         if (
             not missing_claimed
@@ -339,6 +353,8 @@ STRICT SCOPE RULE:
             warnings_list.append(
                 "Step asked to generate .pwi input file(s), but NO new .pwi file was created on disk and ready_to_run_job_list did not change."
             )
+        if notes_list:
+            final_worker_text += " " + " ".join(notes_list)
         if warnings_list:
             final_worker_text += " [SYSTEM VERIFICATION WARNING: " + " | ".join(warnings_list) + " Re-assign DFT_Agent to fix this step using exact existing paths from CANVAS/Working Directory Files!]" 
     past_steps_list.append(myStep(step=final_worker_text, agent=name))

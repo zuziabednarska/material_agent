@@ -32,7 +32,10 @@ _DFT_CLAIMED_FILE_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_./-]*\.(?:traj|xyz|pwi|json|csv))(?![A-Za-z0-9_.-])",
     re.IGNORECASE,
 )
-_DFT_CREATE_PWI_STEP_RE = re.compile(r"\b(?:generate|write|create)\b[^.\n]{0,120}\b(?:pwi|relax|input|script)\b", re.IGNORECASE)
+_DFT_CREATE_PWI_STEP_RE = re.compile(
+    r"\b(?:generate|write|create)\b[^.\n]{0,140}(?:\.pwi\b|\b(?:pwi|qe\s+input|relax(?:ation)?\s+input|scf\s+input|input\s+(?:file|files|script|scripts)|convergence\s+test\s+input|eos\s+input)\b)",
+    re.IGNORECASE,
+)
 _DFT_CREATE_TRAJ_STEP_RE = re.compile(r"\b(?:add_myadsorbate|generate_myadsorbate|generateSurface|adsorb|place|orient|config)\b", re.IGNORECASE)
 
 
@@ -308,7 +311,7 @@ STRICT SCOPE RULE:
             not missing_claimed
             and _DFT_CREATE_PWI_STEP_RE.search(step_str)
             and "template" not in step_str.lower()
-            and not any(f.endswith(".pwi") for f in new_files)
+            and not any(f.endswith((".pwi", ".traj", ".xyz")) for f in new_files)
             and list(CANVAS.canvas.get("ready_to_run_job_list") or []) == pre_ready_jobs
         ):
             warnings_list.append(

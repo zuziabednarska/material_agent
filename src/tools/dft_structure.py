@@ -49,8 +49,8 @@ def generateSurface_and_getPossibleSite(species: Annotated[str, "Element symbol"
                                         crystal_structures: Annotated[str, "Crystal structure. Must be one of sc, fcc, bcc, tetragonal, bct, hcp, rhombohedral, orthorhombic, mcl, diamond, zincblende, rocksalt, cesiumchloride, fluorite or wurtzite."],
                                         a_dict: Annotated[Dict[str, float], "Dictionary of lattice parameters for the crystal structure: Dict[species, lattice_parameter_a]. i.e. {'Pt': 4.0}"],
                                         facets: Annotated[str, "Facet of the surface. Must be one of 100, 110, 111, 210, 211, 310, 311, 320, 321, 410, 411, 420, 421, 510, 511, 520, 521, 530, 531, 540, 541, 610, 611, 620, 621, 630, 631, 640, 641, 650, 651, 660, 661"],
-                                        supercell_dim: Annotated[List[int], "typically [int, int, 6]. Supercell dimension, how many times do you want to repeat the primitive cell in each direction: [int, int, int]"],
-                                        n_fixed_layers: Annotated[int, "typically 3. Number of fixed layers in the slab"] = 3
+                                        supercell_dim: Annotated[List[int], "typically [2, 2, 4] for a p(2x2) 4-layer slab. Supercell dimension, how many times do you want to repeat the primitive cell in each direction: [int, int, int]"],
+                                        n_fixed_layers: Annotated[int, "typically 2 for a 4-layer slab (bottom half fixed). Number of fixed layers in the slab"] = 2
                                         ):
     """Generate a surface structure and get the available adsorption sites."""
     if not isinstance(supercell_dim, (list, tuple)) or len(supercell_dim) != 3:
@@ -103,10 +103,14 @@ def generateSurface_and_getPossibleSite(species: Annotated[str, "Element symbol"
     CANVAS.write('Possible_CO_site_on_Pt_surface', mySites)
 
     absPath = surface_dict[species][f'{crystal_structures}{facets}']['traj_file_path']
+    if not os.path.isfile(absPath) or os.path.getsize(absPath) == 0:
+        return f"Error: generated surface file was not written to disk at {absPath}."
     relaPath = absPath.split(f'{DirOfInterests}/')[-1]
+    CANVAS.write("clean_surface_path", relaPath, overwrite=True)
     return (
         f"the surface generated is saved at {relaPath} "
-        f"(supercell_dim={effective_dim}, nat={len(mySurface)}, n_fixed_layers={effective_fixed_layers}), "
+        f"(supercell_dim={effective_dim}, nat={len(mySurface)}, n_fixed_layers={effective_fixed_layers}, "
+        f"recorded on CANVAS under 'clean_surface_path'), "
         f"available adsorbate sites are: {mySites_str}"
     )
 
@@ -232,7 +236,27 @@ def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure
     except Exception:
         return f"Invalid input atoms directory: {adsorbatePath}. Make sure to supply a valid adsorbate path inside '{DirOfInterests}'. Please check CANVAS and try again."
 
+    # Clean-surface guard: prevent stacking a second adsorbate on top of a slab
+    # that ALREADY carries adsorbate atoms (e.g., passing fcc_0deg.traj instead of input.traj).
+    surf_elems = set(mySurface.get_chemical_symbols())
+    ads_elems = set(myAdsorbate.get_chemical_symbols())
+    if len(surf_elems) > 1 and (surf_elems & ads_elems):
+        clean_hint = CANVAS.canvas.get("clean_surface_path") or ""
+        if not clean_hint and WORKING_DIRECTORY and os.path.isdir(WORKING_DIRECTORY):
+            for _r, _ds, _fs in os.walk(WORKING_DIRECTORY):
+                _ds[:] = sorted(d for d in _ds if not d.startswith(".") and d != "out")
+                if "input.traj" in _fs:
+                    clean_hint = os.path.relpath(os.path.join(_r, "input.traj"), WORKING_DIRECTORY)
+                    break
+        hint_str = f" Use the clean substrate path '{clean_hint}' instead." if clean_hint else " Use the clean substrate input.traj from CANVAS['clean_surface_path']."
+        return (
+            f"Invalid mySurfacePath '{mySurfacePath}': this structure ALREADY contains adsorbate element(s) "
+            f"{sorted(surf_elems & ads_elems)} (all elements={sorted(surf_elems)}, nat={len(mySurface)}). "
+            f"Always pass the CLEAN bare slab to add_myAdsorbate, never a previously adsorbed slab+adsorbate file!{hint_str}"
+        )
+
     initial_nat = len(mySurface)
+    has_intentional_tilt = any(abs(ang) % 180.0 > 1e-3 for ang, _ in parsed_rotations)
     for oneSites, oneRotation in zip(parsed_sites, parsed_rotations):
         print(oneSites, oneRotation)
         _myAdsorbate = myAdsorbate.copy()
@@ -244,30 +268,42 @@ def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure
         myHeight = get_adsorbate_height_estimate(mySurface, _myAdsorbate, (oneSites[0], oneSites[1]), anchor_atom_index=lowestAtomIndex)
         add_adsorbate(mySurface, _myAdsorbate, height=myHeight, position=(oneSites[0], oneSites[1]), mol_index=lowestAtomIndex)
 
+    def _find_clashes(atoms_obj, start_idx, factor=0.85):
+        _min_d = float("inf")
+        _clashes: List[str] = []
+        if len(atoms_obj) > start_idx and start_idx > 0:
+            _dists = atoms_obj.get_all_distances(mic=True)
+            _syms = atoms_obj.get_chemical_symbols()
+            _nums = atoms_obj.get_atomic_numbers()
+            for a_i in range(start_idx, len(atoms_obj)):
+                r_a = float(covalent_radii[_nums[a_i]])
+                for s_i in range(start_idx):
+                    d_val = float(_dists[a_i, s_i])
+                    if d_val < _min_d:
+                        _min_d = d_val
+                    r_s = float(covalent_radii[_nums[s_i]])
+                    min_all = factor * (r_a + r_s)
+                    if d_val < min_all:
+                        _clashes.append(
+                            f"{_syms[a_i]}(#{a_i})-{_syms[s_i]}(#{s_i})={d_val:.3f} A "
+                            f"< {min_all:.3f} A ({factor:.2f} * [{r_a:.2f}+{r_s:.2f}] A)"
+                        )
+        return _min_d, _clashes
+
+    # For intentional tilted/horizontal rotations (e.g. 90 deg in userMessage_10),
+    # gently lift the adsorbate along +z in 0.10 A increments until every adsorbate-surface
+    # pair satisfies >= 0.92 * (r_a + r_s), preventing SCF divergence without blocking valid 90 deg configs.
+    z_lifted = 0.0
+    if has_intentional_tilt and len(mySurface) > initial_nat:
+        _, _tilt_clashes = _find_clashes(mySurface, initial_nat, factor=0.92)
+        while _tilt_clashes and z_lifted < 2.0:
+            mySurface.positions[initial_nat:, 2] += 0.10
+            z_lifted += 0.10
+            _, _tilt_clashes = _find_clashes(mySurface, initial_nat, factor=0.92)
+
     # Validate interatomic distances between newly added adsorbate atoms and the
     # underlying surface using universal covalent-radius bounds (0.85 * (r_a + r_s)).
-    # Catches unphysical flat/horizontal placements (e.g. CO along +x putting O at
-    # 1.60 A above Pt) that cause violent SCF divergence in Quantum ESPRESSO.
-    min_pair_dist = float("inf")
-    clashes: List[str] = []
-    if len(mySurface) > initial_nat and initial_nat > 0:
-        dists = mySurface.get_all_distances(mic=True)
-        syms = mySurface.get_chemical_symbols()
-        nums = mySurface.get_atomic_numbers()
-        for a_idx in range(initial_nat, len(mySurface)):
-            r_a = float(covalent_radii[nums[a_idx]])
-            for s_idx in range(initial_nat):
-                d = float(dists[a_idx, s_idx])
-                if d < min_pair_dist:
-                    min_pair_dist = d
-                r_s = float(covalent_radii[nums[s_idx]])
-                min_allowed = 0.85 * (r_a + r_s)
-                if d < min_allowed:
-                    clashes.append(
-                        f"{syms[a_idx]}(#{a_idx})-{syms[s_idx]}(#{s_idx})={d:.3f} A "
-                        f"< {min_allowed:.3f} A (0.85 * [{r_a:.2f}+{r_s:.2f}] A)"
-                    )
-
+    min_pair_dist, clashes = _find_clashes(mySurface, initial_nat, factor=0.85)
     if clashes:
         clash_preview = "; ".join(clashes[:3])
         return (
@@ -283,14 +319,17 @@ def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure
 
     absPath = os.path.join(parentPath, clean_out)
     write(absPath, mySurface)
+    if not os.path.isfile(absPath) or os.path.getsize(absPath) == 0:
+        return f"Error: failed to write {absPath} to disk."
 
     relaPath = absPath.split(f'{DirOfInterests}/')[-1]
     stem = _sanitize_qe_job_stem(clean_out)
     CANVAS.write(f"surface_with_adsorbate_{stem}", relaPath, overwrite=True)
     dist_note = f", min_adsorbate_surface_dist={min_pair_dist:.3f} A" if np.isfinite(min_pair_dist) else ""
+    lift_note = f", auto_z_lift=+{z_lifted:.2f} A" if z_lifted > 0 else ""
     return (
         f"Surface with adsorbate saved at {relaPath} "
-        f"(nat={len(mySurface)}, added {len(mySurface) - initial_nat} adsorbate atoms{dist_note}; "
+        f"(nat={len(mySurface)}, added {len(mySurface) - initial_nat} adsorbate atoms{dist_note}{lift_note}; "
         f"recorded on CANVAS under 'surface_with_adsorbate_{stem}')"
     )
 
@@ -614,6 +653,14 @@ def write_QE_script_w_ASE(
         _ads_cand = os.path.join(WORKING_DIRECTORY, "adsorbates", _bname)
         if os.path.isfile(_ads_cand):
             resolved_path = _ads_cand
+        else:
+            _walk_matches = []
+            for _r, _ds, _fs in os.walk(WORKING_DIRECTORY):
+                _ds[:] = sorted(d for d in _ds if not d.startswith(".") and d != "out")
+                if _bname in _fs:
+                    _walk_matches.append(os.path.join(_r, _bname))
+            if len(_walk_matches) == 1:
+                resolved_path = _walk_matches[0]
 
     if os.path.isdir(resolved_path):
         return (
@@ -627,11 +674,12 @@ def write_QE_script_w_ASE(
     if not os.path.isfile(resolved_path):
         avail = []
         if WORKING_DIRECTORY and os.path.isdir(WORKING_DIRECTORY):
-            avail = sorted(
-                f for f in os.listdir(WORKING_DIRECTORY)
-                if f.lower().endswith((".xyz", ".traj", ".cif"))
-                and os.path.isfile(os.path.join(WORKING_DIRECTORY, f))
-            )
+            for _r, _ds, _fs in os.walk(WORKING_DIRECTORY):
+                _ds[:] = sorted(d for d in _ds if not d.startswith(".") and d != "out")
+                for _fn in sorted(_fs):
+                    if _fn.lower().endswith((".xyz", ".traj", ".cif")):
+                        avail.append(os.path.relpath(os.path.join(_r, _fn), WORKING_DIRECTORY))
+            avail.sort()
         avail_hint = f" Existing structure files in working directory: {avail}." if avail else ""
         return (
             f"Invalid inputAtomsDir '{tmpinputAtomsDir}': file not found at '{resolved_path}'.{avail_hint} "
@@ -658,6 +706,8 @@ def write_QE_script_w_ASE(
             f"(structure contains {present_elements}, but listofElements={list(pseudopotentials.keys())}). "
             "Please call find_pseudopotential for each missing element and pass all elements in listofElements and ppfiles."
         )
+    # Keep only pseudopotentials for species actually present in the atomic structure
+    pseudopotentials = {el: pseudopotentials[el] for el in present_elements}
 
     # Physics-based stoichiometry guard: prevent accidentally writing a clean metal slab
     # as an isolated adsorbate or as a slab+adsorbate system (e.g., forgetting add_myAdsorbate).
@@ -699,7 +749,7 @@ def write_QE_script_w_ASE(
             f"but structure '{tmpinputAtomsDir}' only contains {present_elements} (missing {extra_elements}, nat={nat}). "
             "Check CANVAS and pass the structure file that actually contains all requested elements."
         )
-    looks_like_clean_slab = bool(re.search(r"\bclean\b", fname_lower)) or (
+    looks_like_clean_slab = bool(re.search(r"(?:^|[_.-])clean(?:$|[_.-])", fname_lower)) or (
         looks_like_slab and not looks_like_adsorbate and "substrate" in fname_lower
     )
     if looks_like_clean_slab and ntyp > 1:

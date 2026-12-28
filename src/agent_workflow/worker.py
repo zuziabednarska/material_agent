@@ -1,8 +1,9 @@
 """Single-step ReAct worker execution, streamed token telemetry, and tool-call retries."""
 
+import os
 import re
 import time
-from typing import Any, Union
+from typing import Any, Set, Union
 
 from langchain_core.messages import AnyMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
@@ -27,6 +28,33 @@ from src.utils.tokens import record_token_usage
 MAX_WORKER_TOOL_RETRIES = 2
 MAX_WORKER_RECURSION_LIMIT = 80
 _HPC_SUBMIT_STEP_RE = re.compile(r"\b(?:submit|run|execute|launch|monitor)\b", re.IGNORECASE)
+_DFT_CLAIMED_FILE_RE = re.compile(
+    r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_./-]*\.(?:traj|xyz|pwi|json|csv))(?![A-Za-z0-9_.-])",
+    re.IGNORECASE,
+)
+_DFT_CREATE_PWI_STEP_RE = re.compile(r"\b(?:generate|write|create)\b[^.\n]{0,120}\b(?:pwi|relax|input|script)\b", re.IGNORECASE)
+_DFT_CREATE_TRAJ_STEP_RE = re.compile(r"\b(?:add_myadsorbate|generate_myadsorbate|generateSurface|adsorb|place|orient|config)\b", re.IGNORECASE)
+
+
+def _scan_artifact_files(working_dir: str) -> tuple[Set[str], Set[str]]:
+    """Return ``(relative_paths_lower, basenames_lower)`` for all non-empty artifact files."""
+    rel_paths: Set[str] = set()
+    basenames: Set[str] = set()
+    if not working_dir or not os.path.isdir(working_dir):
+        return rel_paths, basenames
+    for root, dirs, files in os.walk(working_dir):
+        dirs[:] = [d for d in dirs if not d.startswith(".") and d != "out"]
+        for fn in files:
+            fpath = os.path.join(root, fn)
+            try:
+                if os.path.getsize(fpath) <= 0:
+                    continue
+            except OSError:
+                continue
+            rel = os.path.relpath(fpath, working_dir).replace("\\", "/").lower()
+            rel_paths.add(rel)
+            basenames.add(fn.lower())
+    return rel_paths, basenames
 
 
 class SingleToolNode(ToolNode):
@@ -204,6 +232,9 @@ STRICT SCOPE RULE:
             f.write(task_formatted)
             f.write("\n")
 
+    pre_rel_files, pre_base_files = _scan_artifact_files(var.my_WORKING_DIRECTORY or "")
+    pre_ready_jobs = list(CANVAS.canvas.get("ready_to_run_job_list") or [])
+
     agent_response = None
     current_task_prompt = task_formatted
     max_attempts = MAX_WORKER_TOOL_RETRIES + 1
@@ -255,6 +286,36 @@ STRICT SCOPE RULE:
                 f"{len(remaining_ready)} UNEXECUTED job(s): {remaining_ready}. "
                 "Do NOT treat these jobs as completed — re-assign HPC_Agent to submit and monitor them!]"
             )
+    elif name == "DFT_Agent" and "job failed:" not in final_worker_text.lower() and "cannot complete" not in final_worker_text.lower():
+        post_rel_files, post_base_files = _scan_artifact_files(var.my_WORKING_DIRECTORY or "")
+        claimed_files = _DFT_CLAIMED_FILE_RE.findall(final_worker_text)
+        missing_claimed = []
+        for cf in claimed_files:
+            cf_norm = cf.lstrip("./").replace("\\", "/").lower()
+            cf_base = os.path.basename(cf_norm)
+            if cf_norm not in post_rel_files and cf_base not in post_base_files:
+                if cf not in missing_claimed:
+                    missing_claimed.append(cf)
+        new_files = sorted(post_base_files - pre_base_files)
+        warnings_list = []
+        if missing_claimed:
+            warnings_list.append(
+                f"DFT_Agent claimed {missing_claimed} were created/saved, but they DO NOT EXIST on disk! "
+                f"(Actual files on disk matching .traj/.xyz/.pwi: {sorted(f for f in post_rel_files if f.endswith(('.traj', '.xyz', '.pwi')))})"
+            )
+        step_str = str(task.step or "")
+        if (
+            not missing_claimed
+            and _DFT_CREATE_PWI_STEP_RE.search(step_str)
+            and "template" not in step_str.lower()
+            and not any(f.endswith(".pwi") for f in new_files)
+            and list(CANVAS.canvas.get("ready_to_run_job_list") or []) == pre_ready_jobs
+        ):
+            warnings_list.append(
+                "Step asked to generate .pwi input file(s), but NO new .pwi file was created on disk and ready_to_run_job_list did not change."
+            )
+        if warnings_list:
+            final_worker_text += " [SYSTEM VERIFICATION WARNING: " + " | ".join(warnings_list) + " Re-assign DFT_Agent to fix this step using exact existing paths from CANVAS/Working Directory Files!]" 
     past_steps_list.append(myStep(step=final_worker_text, agent=name))
 
     return {

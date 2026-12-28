@@ -229,6 +229,35 @@ def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation fil
         json.dump(record, fh, indent=2)
     CANVAS.write("adsorption_energy", record, overwrite=True)
 
+    # Also maintain a cumulative multi-configuration ledger (adsorption_energies.json)
+    # sorted from most stable (most negative E_ads) to least stable so multi-site /
+    # multi-orientation workflows (userMessage_9, userMessage_10) never overwrite prior results.
+    ledger_path = os.path.join(working_directory, "adsorption_energies.json")
+    existing_entries = {}
+    if os.path.isfile(ledger_path):
+        try:
+            with open(ledger_path, "r", encoding="utf-8") as lfh:
+                prev_data = json.load(lfh)
+            for item in prev_data.get("configurations", []):
+                key = item.get("system_output")
+                if key:
+                    existing_entries[key] = item
+        except Exception:
+            existing_entries = {}
+    existing_entries[sys_pwo] = dict(record)
+    sorted_configs = sorted(existing_entries.values(), key=lambda r: float(r["adsorption_energy_eV"]))
+    best_e = float(sorted_configs[0]["adsorption_energy_eV"])
+    for item in sorted_configs:
+        item["delta_from_best_eV"] = round(float(item["adsorption_energy_eV"]) - best_e, 6)
+    ledger = {
+        "count": len(sorted_configs),
+        "most_favorable": sorted_configs[0],
+        "configurations": sorted_configs,
+    }
+    with open(ledger_path, "w", encoding="utf-8") as lfh:
+        json.dump(ledger, lfh, indent=2)
+    CANVAS.write("adsorption_energies", ledger, overwrite=True)
+
     cutoff_note = (
         f", verified consistent cutoffs: ecutwfc={verified_ecutwfc} Ry, ecutrho={verified_ecutrho} Ry"
         if verified_ecutwfc is not None
@@ -238,7 +267,7 @@ def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation fil
         f"The formation energy of the adsorbate on the slab is {formationEnergy:.6f} eV "
         f"(E_system = {systemEnergy:.6f} eV, E_slab = {slab_total_energy:.6f} eV "
         f"[nat={len(slab)}, N_slab_in_system={NslabInSystem}], E_adsorbate = {adsorbateEnergy:.6f} eV"
-        f"{cutoff_note}; saved to adsorption_energy.json)"
+        f"{cutoff_note}; saved to adsorption_energy.json and adsorption_energies.json [{len(sorted_configs)} config(s) recorded])"
     )
 
 
@@ -632,13 +661,18 @@ def read_energy_from_output(jobFileIdx: Annotated[List[int], "indexs of files in
         assert isinstance(i, int), "jobFileIdx should be a list of index of files of interest"
 
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
-    job_list = CANVAS.canvas.get('finished_job_list', []).copy()
-    job_list = np.array(job_list, dtype=str)[jobFileIdx]
+    full_job_list = CANVAS.canvas.get('finished_job_list', []).copy()
+    if not full_job_list:
+        return "CANVAS['finished_job_list'] is empty — no completed jobs to read."
+    invalid_idx = [i for i in jobFileIdx if i < 0 or i >= len(full_job_list)]
+    if invalid_idx:
+        return f"Invalid jobFileIdx {invalid_idx}: finished_job_list has length {len(full_job_list)} (valid indices 0..{len(full_job_list)-1})."
+    job_list = np.array(full_job_list, dtype=str)[jobFileIdx]
     print(f"actual job list: {job_list}")
 
     result = ""
     for job in job_list:
-        output_file = job + '.pwo'
+        output_file = job if str(job).endswith('.pwo') else f"{job}.pwo"
         file_path = os.path.join(WORKING_DIRECTORY, output_file)
         if not os.path.exists(file_path):
             return f"Output file {output_file} does not exist, please check the job list"
@@ -656,9 +690,10 @@ def read_energy_from_output(jobFileIdx: Annotated[List[int], "indexs of files in
                         break
                 if not notConverge:
                     return f"Invalid output file {output_file} or calculation failed, please submit the {job} again."
+                continue
             except Exception:
                 return f"Invalid output file {output_file} or calculation failed, please submit the {job} again."
         result += f"Energy read from {job} is {atoms.get_potential_energy()} eV.\n"
-        time.sleep(1)
+        time.sleep(0.1)
     print(result)
     return result

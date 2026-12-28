@@ -38,9 +38,9 @@ def _step_word_jaccard(text_a: str, text_b: str) -> float:
     return len(words_a & words_b) / len(words_a | words_b)
 
 
-_CONFIG_SITE_RE = re.compile(r"\b(fcc|hcp|ontop|on-top|top|bridge)\b", re.IGNORECASE)
+_CONFIG_SITE_RE = re.compile(r"(?:^|[^a-z])(fcc|hcp|ontop|on-top|top|bridge)(?:$|[^a-z])", re.IGNORECASE)
 _CONFIG_ORIENT_RE = re.compile(
-    r"\b(0|90|180|270|up|upright|down|inverted|horizontal|vertical|c-down|o-down|flat|tilted)\b",
+    r"(?:(?<![0-9])(0|90|180|270)(?:deg|°|\b|(?=[_.-]))|(?:^|[^a-z])(up|upright|down|inverted|horizontal|vertical|c-down|c_down|o-down|o_down|flat|tilted)(?:$|[^a-z]))",
     re.IGNORECASE,
 )
 
@@ -49,7 +49,13 @@ def _steps_differ_in_config_target(text_a: str, text_b: str) -> bool:
     """Return True when two superficially similar steps target different adsorption
     sites, orientations/angles, or explicit artifact filenames (e.g., fcc 0 vs 90 deg)."""
     def _norm_tokens(pattern, txt):
-        return {m.lower().replace("on-top", "ontop") for m in pattern.findall(txt or "")}
+        out = set()
+        for m in pattern.findall(txt or ""):
+            tok = (next((g for g in m if g), "") if isinstance(m, tuple) else m).lower()
+            tok = tok.replace("on-top", "ontop").replace("_", "-")
+            if tok:
+                out.add(tok)
+        return out
 
     sites_a, sites_b = _norm_tokens(_CONFIG_SITE_RE, text_a), _norm_tokens(_CONFIG_SITE_RE, text_b)
     if (sites_a or sites_b) and sites_a != sites_b:
@@ -274,7 +280,7 @@ def _validate_supervisor_action(
                     first_step_text,
                     re.IGNORECASE,
                 )
-                and not re.search(r"\b(?:pseudopotential|submit|pwi|pwo|adsorbate|adsorb|molecule|convergence|eos|relax|ontop|on-top|bridge|hcp|site|rotat|orient)\b", first_step_text, re.IGNORECASE)
+                and not re.search(r"\b(?:pseudopotential|submit|pwi|pwo|adsorbate|adsorb|adsorption|molecule|convergence|eos|relax|ontop|on-top|bridge|hcp|sites?|rotat\w*|orient\w*|config\w*|place\w*|combine\w*|add_myadsorbate|co|up|down|upright|inverted|angle|deg)\b", first_step_text, re.IGNORECASE)
             ):
                 raise ValueError(
                     f"Redundant surface-creation step rejected: surface structure file(s) {existing_surface_structs} "
@@ -305,6 +311,18 @@ def _validate_supervisor_action(
                 "to submit and monitor them first."
             )
         if working_dir and os.path.isdir(working_dir):
+            if user_input and re.search(r"\badsor[bp]", user_input, re.IGNORECASE):
+                has_ads_json = (
+                    os.path.isfile(os.path.join(working_dir, "adsorption_energy.json"))
+                    or os.path.isfile(os.path.join(working_dir, "adsorption_energies.json"))
+                )
+                if not has_ads_json:
+                    raise ValueError(
+                        "Grounding error: the user requested an adsorption calculation, but neither "
+                        "'adsorption_energy.json' nor 'adsorption_energies.json' exists in the working "
+                        "directory yet. You MUST complete the required relaxations and call "
+                        "calculate_formation_E (via DFT_Agent) before returning action_type='response'."
+                    )
             if user_input and _LATTICE_CONSTANT_TASK_RE.search(user_input):
                 lc_json_path = os.path.join(working_dir, "lattice_constant.json")
                 if not os.path.isfile(lc_json_path) and not _has_completed_vcrelax_output(working_dir):

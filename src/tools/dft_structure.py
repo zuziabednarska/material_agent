@@ -152,7 +152,7 @@ def generate_myAdsorbate(symbols: Annotated[str, "Element symbols of the adsorba
 def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure"],
                     adsorbatePath: Annotated[str, "Path to the adsorbate structure"],
                     mySites: Annotated[List[List[float]], "List of adsorption sites you want to put adsorbates on, e.g. [[x1, y1], [x2, y2], ...]"],
-                    rotations: Annotated[List[List[Any]], "List of [angle_deg, axis] rotations for each adsorbate, e.g. [[0.0, "x"]] or [[90.0, "y"]]. Leave empty [] for no rotation (0.0 deg around 'x')."] = [],
+                    rotations: Annotated[List[List[Any]], "List of [angle_deg, axis] rotations for each adsorbate, e.g. [[0.0, \"x\"]] or [[90.0, \"y\"]]. Leave empty [] for no rotation (0.0 deg around 'x')."] = [],
                     surfaceWithAdsorbateFileName: Annotated[str, "Name (not a path) of the surface adsorbated with adsorbate to be saved in traj format"] = "surface_with_adsorbate.traj",
                     ):
     """
@@ -189,7 +189,7 @@ def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure
         parsed_rotations = []
         for idx, rot in enumerate(rotations):
             if not isinstance(rot, (list, tuple)) or len(rot) != 2:
-                return f"Invalid rotations[{idx}]={rot}: expected [angle_deg, axis] such as [0.0, "x"]."
+                return f"Invalid rotations[{idx}]={rot}: expected [angle_deg, axis] such as [0.0, \"x\"]."
             try:
                 angle = float(rot[0])
             except (TypeError, ValueError):
@@ -312,7 +312,7 @@ def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure
             f"along +x/+y instead of vertically along +z. Please either regenerate the adsorbate "
             f"oriented vertically along +z with the binding atom at [0, 0, 0] (e.g. CO: "
             f"[[0.0, 0.0, 0.0], [0.0, 0.0, 1.128]]) or pass an appropriate rotation such as "
-            f"rotations=[[-90.0, "y"]] / [[90.0, "y"]] so non-binding atoms point away from the surface."
+            f"rotations=[[-90.0, \"y\"]] / [[90.0, \"y\"]] so non-binding atoms point away from the surface."
         )
 
     parentPath = os.path.dirname(resolved_surface)

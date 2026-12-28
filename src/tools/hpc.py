@@ -286,6 +286,72 @@ _ACTIVE_PYSQA_STATES = {
 }
 
 
+
+_QE_RESUME_HELPER = os.path.abspath(
+    os.path.join(os.path.dirname(__file__), "..", "utils", "qe_resume.py")
+)
+
+
+def _wrap_relax_script_with_auto_resume(
+    submission_script: str,
+    pwi_path: str,
+    input_file: str,
+    output_file: str,
+    max_rounds: int = 6,
+) -> str:
+    """Wrap a QE ``relax``/``vc-relax`` SLURM command in an automatic BFGS warm-resume loop.
+
+    Mitigates the known Quantum ESPRESSO 7.2 / NVHPC GPU VRAM leak (SIGSEGV after
+    ~11-13 BFGS steps on large metallic slabs at 120 Ry): if ``pw.x`` exits non-zero
+    or stops without ``bfgs converged`` AFTER making real BFGS progress, ``qe_resume.py``
+    copies the latest ``ATOMIC_POSITIONS`` back into ``<input_file>`` (preserving
+    ``0 0 0`` fixed-layer constraints) and launches a fresh ``pw.x`` process with
+    clean GPU VRAM (up to ``max_rounds`` rounds inside the same SLURM allocation).
+    """
+    try:
+        pwi_txt = open(pwi_path, "r", encoding="utf-8", errors="replace").read()
+    except OSError:
+        return submission_script
+    m_calc = re.search(r'calculation\s*=\s*["\']([^"\']+)["\']', pwi_txt, re.IGNORECASE)
+    if not m_calc or m_calc.group(1).strip().lower() not in {"relax", "vc-relax"}:
+        return submission_script
+
+    lines = submission_script.splitlines()
+    pw_idx = next((i for i, ln in enumerate(lines) if "pw.x" in ln and not ln.strip().startswith("#")), None)
+    if pw_idx is None:
+        return submission_script
+
+    setup_block = "\n".join(lines[:pw_idx])
+    pw_line = lines[pw_idx]
+    teardown_block = "\n".join(lines[pw_idx + 1 :])
+    out_name = output_file or f"{input_file}.pwo"
+    resume_py = _QE_RESUME_HELPER
+
+    wrapped = (
+        f"{setup_block}\n"
+        f"_PW_RC=0\n"
+        f"for _BFGS_ROUND in $(seq 1 {max_rounds}); do\n"
+        f"  echo \"[DREAMS Auto-Resume] Starting {input_file} BFGS round $_BFGS_ROUND/{max_rounds} at $(date)\"\n"
+        f"  set +e\n"
+        f"  {pw_line}\n"
+        f"  _PW_RC=$?\n"
+        f"  set -e\n"
+        f"  if [ $_PW_RC -eq 0 ] && grep -q \"JOB DONE.\" \"{out_name}\" 2>/dev/null && grep -q \"bfgs converged\" \"{out_name}\" 2>/dev/null; then\n"
+        f"    echo \"[DREAMS Auto-Resume] {input_file} converged cleanly on round $_BFGS_ROUND!\"\n"
+        f"    break\n"
+        f"  fi\n"
+        f"  if [ $_BFGS_ROUND -lt {max_rounds} ] && python3 \"{resume_py}\" \"{input_file}\" \"{out_name}\" \"{out_name}.round${{_BFGS_ROUND}}\"; then\n"
+        f"    echo \"[DREAMS Auto-Resume] {input_file} exited rc=$_PW_RC without convergence; warm-restarting fresh pw.x process (clean GPU VRAM) for round $((_BFGS_ROUND+1))...\"\n"
+        f"    continue\n"
+        f"  fi\n"
+        f"  echo \"[DREAMS Auto-Resume] {input_file} stopped on round $_BFGS_ROUND (rc=$_PW_RC) with no further resumable BFGS progress.\"\n"
+        f"  exit $([ $_PW_RC -ne 0 ] && echo $_PW_RC || echo 1)\n"
+        f"done\n"
+        f"{teardown_block}"
+    )
+    return wrapped
+
+
 def _query_slurm_active_ids(job_ids: List[int]) -> Optional[set[int]]:
     """Query ``squeue`` directly as a ground-truth fallback for active SLURM job IDs.
 
@@ -705,7 +771,12 @@ def submit_and_monitor_job(
                 partition=resource_dict[inputFile]["partition"],
                 account=hpc_cfg["account"],
                 run_time_max=resource_dict[inputFile]["runtime"],
-                command=resource_dict[inputFile]["submissionScript"],
+                command=_wrap_relax_script_with_auto_resume(
+                    resource_dict[inputFile]["submissionScript"],
+                    pwi_path,
+                    inputFile,
+                    outputFile or f"{inputFile}.pwo",
+                ),
                 errNoutName=inputFile,
             )
         except Exception as exc:

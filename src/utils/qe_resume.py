@@ -27,7 +27,7 @@ import sys
 
 
 _POS_BLOCK_RE = re.compile(
-    r"ATOMIC_POSITIONS\s*\(([^)]+)\)\s*\n((?:[A-Za-z]{1,2}\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+[^\n]*\n)+)"
+    r"ATOMIC_POSITIONS\s*(?:\(([^)]+)\)|([A-Za-z_]+))[^\n]*\n((?:\s*[A-Za-z]{1,2}\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+[^\n]*\n)+)"
 )
 
 
@@ -37,7 +37,7 @@ def _extract_pwi_flags(pwi_text: str):
     if not m:
         return None, None, []
     flags = []
-    for line in m.group(2).strip().splitlines():
+    for line in m.group(3).strip().splitlines():
         parts = line.split()
         if len(parts) >= 7:
             flags.append(" ".join(parts[4:7]))
@@ -60,8 +60,8 @@ def warm_restart_pwi_from_pwo(pwi_path: str, pwo_path: str, archive_path: str = 
     if not pwo_blocks:
         return False
     last_block = pwo_blocks[-1]
-    unit = last_block.group(1).strip()
-    pwo_lines = [ln.strip() for ln in last_block.group(2).strip().splitlines() if ln.strip()]
+    unit = (last_block.group(1) or last_block.group(2) or "angstrom").strip()
+    pwo_lines = [ln.strip() for ln in last_block.group(3).strip().splitlines() if ln.strip()]
 
     pwi_start, pwi_end, orig_flags = _extract_pwi_flags(pwi_text)
     if pwi_start is None or len(pwo_lines) != len(orig_flags):

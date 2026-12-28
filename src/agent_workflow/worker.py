@@ -269,7 +269,7 @@ STRICT SCOPE RULE:
                     task_formatted
                     + "\n\n[Tool-Call Format Correction: Your previous response leaked raw `<tool_call>` text "
                     "because the JSON arguments were invalid (for example, single quotes like 'x' or 'y' "
-                    "instead of valid JSON double quotes "x" or "y", e.g. `rotations=[[180.0, "x"]]`). "
+                    'instead of valid JSON double quotes "x" or "y", e.g. `rotations=[[180.0, "x"]]`). '
                     "Emit a valid structured tool call using strictly DOUBLE quotes in JSON arguments!]"
                 )
                 continue

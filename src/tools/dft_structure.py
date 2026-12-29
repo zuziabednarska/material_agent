@@ -34,7 +34,15 @@ def init_structure_data(
     """Create single element bulk initial structure based on composite, crystal lattice, lattice info, save to the working dir, and return filename."""
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
     os.makedirs(WORKING_DIRECTORY, exist_ok=True)
-    atoms = bulk(element, lattice, a=a, b=b, c=c, cubic=True)
+    lattice_aliases = {
+        "dia": "diamond",
+        "diamond_cubic": "diamond",
+        "diamond-cubic": "diamond",
+        "cubic": "sc",
+    }
+    norm_lattice = lattice_aliases.get((lattice or "").strip().lower(), (lattice or "").strip().lower())
+    atoms = bulk(element, norm_lattice, a=a, b=b, c=c, cubic=True)
+    lattice = norm_lattice
 
     filename = f"{element}-{lattice}.xyz"
     saveDir = os.path.join(WORKING_DIRECTORY, filename)

@@ -353,6 +353,7 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
 
     with open(json_file, "w") as file:
         json.dump(lc_dict, file, indent=2)
+    CANVAS.write("lattice_constants", lc_dict, overwrite=True)
 
     return (
         f"The equilibrium lattice constant is {lc:.4f} Å "

@@ -68,6 +68,11 @@ def _steps_differ_in_config_target(text_a: str, text_b: str) -> bool:
     files_b = {m.lower() for m in _ARTIFACT_FILENAME_RE.findall(text_b or "")}
     if (files_a or files_b) and files_a != files_b:
         return True
+    _el_re = re.compile(r"\b(Li|Na|K|Rb|Cs|Be|Mg|Ca|Sr|Ba|Sc|Ti|V|Cr|Mn|Fe|Co|Ni|Cu|Zn|Ga|Ge|Y|Zr|Nb|Mo|Ru|Rh|Pd|Ag|Cd|In|Sn|Ta|W|Re|Os|Ir|Pt|Au|Al|Si|Pb|C)\b")
+    els_a = set(_el_re.findall(text_a or ""))
+    els_b = set(_el_re.findall(text_b or ""))
+    if (els_a or els_b) and els_a != els_b:
+        return True
     return False
 _ARTIFACT_FILENAME_RE = re.compile(
     r"(?<![A-Za-z0-9_.-])([A-Za-z0-9][A-Za-z0-9_./-]*\.(?:pwi|pwo|xyz|traj))(?![A-Za-z0-9_.-])",
@@ -355,8 +360,20 @@ def _validate_supervisor_action(
                     f"use the exact existing path ({existing_surface_structs[0]}) and proceed directly to the next "
                     "unexecuted step (e.g., find pseudopotential or generate .pwi inputs)."
                 )
+            _existing_el_prefixes = {
+                re.split(r"[-_.]", os.path.basename(f))[0]
+                for f in existing_structs
+            }
+            _step_els = set(
+                re.findall(
+                    r"\b(Li|Na|K|Rb|Cs|Be|Mg|Ca|Sr|Ba|Sc|Ti|V|Cr|Mn|Fe|Co|Ni|Cu|Zn|Ga|Ge|Y|Zr|Nb|Mo|Ru|Rh|Pd|Ag|Cd|In|Sn|Ta|W|Re|Os|Ir|Pt|Au|Al|Si|Pb|C)\b",
+                    first_step_text,
+                )
+            )
+            _creating_new_element = bool(_step_els - _existing_el_prefixes)
             if (
                 existing_structs
+                and not _creating_new_element
                 and _REDUNDANT_STRUCTURE_VERIFY_RE.search(first_step_text)
                 and not re.search(r"\b(?:pseudopotential|submit|pwi|pwo|adsorbate|surface|slab|supercell|eos|molecule)\b", first_step_text, re.IGNORECASE)
             ):

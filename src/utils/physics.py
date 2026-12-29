@@ -12,6 +12,7 @@ from typing import List, Optional
 import numpy as np
 import pandas as pd
 from ase.io import read
+from ase.units import Ry
 
 SSSP_PBE_EFFICIENCY_VERSION = "1.3.0"
 SSSP_PBE_EFFICIENCY_URL = (
@@ -247,7 +248,9 @@ def read_BEEF_output(file_path: str):
         if not parts:
             continue
         try:
-            energies.append(float(parts[0]) + reference)
+            # Quantum ESPRESSO prints BEEFens 2000 perturbations in Rydbergs (Ry),
+            # whereas ASE's atoms.get_potential_energy() returns `reference` in eV.
+            energies.append(float(parts[0]) * float(Ry) + reference)
         except ValueError:
             continue
 

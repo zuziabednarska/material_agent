@@ -172,6 +172,12 @@ def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure
 
     if not isinstance(mySites, list) or not mySites:
         return "Invalid mySites: must be a non-empty list of [x, y] site coordinates (e.g., [[1.386, 0.800]])."
+    if len(mySites) > 1 and re.search(r"(?:fcc|hcp|ontop|on_top|bridge|0deg|90deg|180deg|up|down)", clean_out, re.IGNORECASE):
+        return (
+            f"Coverage mismatch: filename '{clean_out}' describes a single-site adsorption configuration "
+            f"(1/4 ML = 1 adsorbate per 2x2 slab), but mySites contains {len(mySites)} sites ({mySites})! "
+            "Pass ONLY ONE [x, y] site coordinate in mySites (e.g., [[x, y]]) so only ONE adsorbate molecule is added."
+        )
     parsed_sites: List[Tuple[float, float]] = []
     for idx, site in enumerate(mySites):
         if not isinstance(site, (list, tuple)) or len(site) < 2:

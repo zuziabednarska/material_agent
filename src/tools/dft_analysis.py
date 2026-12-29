@@ -557,20 +557,28 @@ def _resolve_beef_pwo_path(raw_path: str, working_dir: str) -> str:
         return cleaned
     candidates = []
     if os.path.isabs(cleaned):
-        candidates.append(cleaned)
-        if not cleaned.endswith(".pwo"):
+        if cleaned.endswith(".pwi"):
             candidates.append(cleaned + ".pwo")
+            candidates.append(cleaned)
+        else:
+            candidates.append(cleaned)
+            if not cleaned.endswith(".pwo"):
+                candidates.append(cleaned + ".pwo")
     else:
         norm = cleaned.lstrip("./")
         base = os.path.basename(norm)
         for cand in (
-            cleaned,
             os.path.join(working_dir, norm),
             os.path.join(working_dir, base),
+            cleaned,
         ):
-            candidates.append(cand)
-            if not cand.endswith(".pwo"):
+            if cand.endswith(".pwi"):
                 candidates.append(cand + ".pwo")
+                candidates.append(cand)
+            else:
+                candidates.append(cand)
+                if not cand.endswith(".pwo"):
+                    candidates.append(cand + ".pwo")
     for cand in candidates:
         if os.path.isfile(cand):
             return cand

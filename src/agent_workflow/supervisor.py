@@ -1,5 +1,6 @@
 """Supervisor node orchestration, grounding guard, file-inspection loop, and schema retries."""
 
+import json
 import os
 import re
 import time
@@ -92,17 +93,56 @@ def _format_steps_for_prompt(
     steps: List[myStep],
     empty_label: str,
     max_step_chars: Optional[int] = None,
+    compact_older: bool = False,
+    recent_full_count: int = 12,
+    older_step_chars: int = 180,
 ) -> str:
-    """Render a list of :class:`myStep` objects as clean numbered lines for LLM prompts."""
+    """Render a list of :class:`myStep` objects as clean numbered lines for LLM prompts.
+
+    When ``compact_older=True`` and ``len(steps) > recent_full_count + 2``,
+    keeps the latest ``recent_full_count`` steps in full (up to ``max_step_chars``)
+    while compacting older steps to concise 1-line summaries (and eliding the
+    middle of very long histories > 28 steps) so multi-stage runs never saturate
+    the LLM context window; authoritative state always remains in ``<CANVAS State>``
+    and ``<Working Directory Files>``.
+    """
     if not steps:
         return empty_label
-    rendered = []
-    for i, step in enumerate(steps):
-        text = str(step.step)
-        if max_step_chars is not None and len(text) > max_step_chars:
-            omitted = len(text) - max_step_chars
-            text = text[:max_step_chars] + f"... [truncated {omitted} chars]"
-        rendered.append(f"{i + 1}. [{step.agent}] {text}")
+
+    total = len(steps)
+    def _render_one(idx: int, step: myStep, limit: Optional[int], one_line: bool = False) -> str:
+        s_txt = str(step.step)
+        if one_line:
+            s_txt = " ".join(s_txt.split())
+        if limit is not None and len(s_txt) > limit:
+            omitted = len(s_txt) - limit
+            s_txt = s_txt[:limit] + f"... [+{omitted} chars]"
+        return f"{idx + 1}. [{step.agent}] {s_txt}"
+
+    if not compact_older or total <= recent_full_count + 2:
+        return "\n".join(_render_one(i, s, max_step_chars, one_line=False) for i, s in enumerate(steps))
+
+    cutoff = total - recent_full_count
+    older_indices = list(range(cutoff))
+    rendered: List[str] = []
+    if len(older_indices) > 16:
+        head_idx = older_indices[:4]
+        tail_idx = older_indices[-12:]
+        omitted_count = len(older_indices) - len(head_idx) - len(tail_idx)
+        for idx in head_idx:
+            rendered.append(_render_one(idx, steps[idx], older_step_chars, one_line=True))
+        rendered.append(
+            f"... [{omitted_count} earlier completed steps compacted — "
+            "authoritative artifacts & job lists are in <CANVAS State> and <Working Directory Files>] ..."
+        )
+        for idx in tail_idx:
+            rendered.append(_render_one(idx, steps[idx], older_step_chars, one_line=True))
+    else:
+        for idx in older_indices:
+            rendered.append(_render_one(idx, steps[idx], older_step_chars, one_line=True))
+
+    for idx in range(cutoff, total):
+        rendered.append(_render_one(idx, steps[idx], max_step_chars, one_line=False))
     return "\n".join(rendered)
 
 
@@ -146,6 +186,15 @@ _REDUNDANT_INPUT_VERIFY_RE = re.compile(
 )
 _PWO_OUTPUT_VERIFY_RE = re.compile(
     r"\b(?:verify|confirm|check|ensure|inspect|read)\b[^.\n]{0,120}\b(?:output\s+files?|\.pwo|completed\s+successfully|energy\s+data)\b",
+    re.IGNORECASE,
+)
+_PURE_FILE_VERIFY_RE = re.compile(
+    r"^\s*(?:verify|confirm|check|ensure)\b[^\n]{0,160}\b(?:exist(?:s|ence)?|present|complete(?:d)?|generated|accessible|integrity|output\s+files?|\.pwo|adsorption_energ(?:y|ies)\.json|beef_analysis\.json|relaxation\s+output)\b"
+    r"|^\s*(?:read_files|verify_energies|validate_output|analyze_convergence)\s*$",
+    re.IGNORECASE,
+)
+_CONCRETE_DFT_ACTION_RE = re.compile(
+    r"\b(?:calculate_formation_e|calculate_lc|get_kspacing_ecutwfc|analyze_beef_result|write_qe_script|add_myadsorbate|generate_myadsorbate|generate_convergence_test|generate_eos_test|find_pseudopotential|init_structure_data|generateSurface|submit_and_monitor|add_resource_suggestion|compute\s+the\s+adsorption|calculate\s+the\s+adsorption)\b",
     re.IGNORECASE,
 )
 
@@ -256,6 +305,20 @@ def _validate_supervisor_action(
                 "or use action_type='read_files' yourself."
             )
         if (
+            _PURE_FILE_VERIFY_RE.search(first_step_text)
+            and not _CONCRETE_DFT_ACTION_RE.search(first_step_text)
+        ):
+            raise ValueError(
+                f"Invalid verification-only delegation to {first_step_agent}: '<Working Directory Files>' "
+                "and '<CANVAS State>' ALREADY list every file on disk and every finished job. "
+                "Workers have NO file-existence verification tool. Do NOT assign steps starting with "
+                "'Verify/Check/Confirm existence of ...' or bare tool-stub names. Instead, either use "
+                "action_type='read_files' yourself to inspect existing JSON/output files, or assign "
+                "DFT_Agent a concrete calculation/creation tool directly (e.g., call calculate_formation_E "
+                "for each converged relaxation, add_myAdsorbate + write_QE_script_w_ASE for any missing "
+                "configuration, or analyze_BEEF_result)."
+            )
+        if (
             pending_jobs
             and _REDUNDANT_INPUT_VERIFY_RE.search(first_step_text)
             and not re.search(r"\b(?:submit|run|execute|monitor)\b", first_step_text, re.IGNORECASE)
@@ -327,6 +390,40 @@ def _validate_supervisor_action(
                         "directory yet. You MUST complete the required relaxations and call "
                         "calculate_formation_E (via DFT_Agent) before returning action_type='response'."
                     )
+                if re.search(r"\bfcc\b", user_input, re.IGNORECASE) and re.search(r"\bon[-\s]?top\b", user_input, re.IGNORECASE):
+                    multi_json_path = os.path.join(working_dir, "adsorption_energies.json")
+                    if os.path.isfile(multi_json_path):
+                        try:
+                            ads_data = json.load(open(multi_json_path, "r", encoding="utf-8"))
+                            configs = ads_data.get("configurations") or []
+                            sys_names = [str(c.get("system_output", "")).lower() for c in configs]
+                            has_fcc = any("fcc" in n for n in sys_names)
+                            has_ontop = any("ontop" in n or "on_top" in n or "on-top" in n for n in sys_names)
+                            missing_sites = []
+                            if not has_fcc:
+                                missing_sites.append("fcc")
+                            if not has_ontop:
+                                missing_sites.append("ontop")
+                            if missing_sites:
+                                existing_pwos = sorted(
+                                    fn for fn in os.listdir(working_dir)
+                                    if fn.lower().endswith(".pwo") and any(s in fn.lower() for s in missing_sites)
+                                )
+                                hint = (
+                                    f" Converged .pwo file(s) already on disk for {missing_sites}: {existing_pwos} — "
+                                    "assign DFT_Agent to call calculate_formation_E on them directly!"
+                                    if existing_pwos
+                                    else f" Assign DFT_Agent to create and relax the missing {missing_sites} configuration(s) via add_myAdsorbate -> write_QE_script_w_ASE -> HPC_Agent -> calculate_formation_E."
+                                )
+                                raise ValueError(
+                                    f"Grounding error: the user requested comparing both 'fcc' and 'ontop' adsorption sites, "
+                                    f"but 'adsorption_energies.json' currently has {len(configs)} entry/entries ({sys_names}) "
+                                    f"and is MISSING site(s) {missing_sites}.{hint}"
+                                )
+                        except ValueError:
+                            raise
+                        except Exception:
+                            pass
             if user_input and _LATTICE_CONSTANT_TASK_RE.search(user_input):
                 lc_json_path = os.path.join(working_dir, "lattice_constant.json")
                 if not os.path.isfile(lc_json_path) and not _has_completed_vcrelax_output(working_dir):
@@ -579,6 +676,7 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
         state.get("past_steps", []),
         empty_label="(none yet)",
         max_step_chars=MAX_PAST_STEP_CHARS,
+        compact_older=True,
     )
 
     for round_idx in range(MAX_SUPERVISOR_INSPECT_ROUNDS + 1):

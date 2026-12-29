@@ -4,13 +4,14 @@ Bound to ``HPC_Agent`` in :mod:`src.agent_workflow.graph`.
 """
 
 import json
+import math
 import os
 import re
 import sqlite3
 import threading
 import time
 from copy import deepcopy
-from typing import Annotated, Dict, List, Optional
+from typing import Any, Annotated, Dict, List, Optional
 
 import numpy as np
 from ase.io import read
@@ -278,12 +279,13 @@ def add_resource_suggestion(
             initialize_database(db_file)
         add_to_database(new_resource_dict, db_file)
 
+    est_mem_mb, est_mem_note = _estimate_qe_mem_per_cpu_mb(input_path, effective_ntasks, hpc_cfg)
     floor_str = f"; safety floor applied: {', '.join(floor_notes)}" if floor_notes else ""
     return (
         f"Resource suggestion for {clean_input} saved successfully "
         f"(cluster={hpc_cfg['cluster_name']}, partition={clean_partition}, "
-        f"nnodes={nnodes}, ntasks={effective_ntasks}, runtime={effective_runtime} min, "
-        f"outputFilename={clean_output}{floor_str})"
+        f"nnodes={nnodes}, ntasks={effective_ntasks}, mem_per_cpu={est_mem_mb}M [{est_mem_note}], "
+        f"runtime={effective_runtime} min, outputFilename={clean_output}{floor_str})"
     )
 
 
@@ -413,6 +415,81 @@ def _read_stderr_tail(working_directory: str, input_file: str, max_chars: int = 
         return text[-max_chars:] if len(text) > max_chars else text
     except OSError:
         return ""
+
+
+
+def _estimate_qe_mem_per_cpu_mb(
+    pwi_path: str,
+    ntasks: int,
+    hpc_cfg: Dict[str, Any],
+) -> tuple[int, str]:
+    """Estimate safe per-CPU host RAM (MB) for a Quantum ESPRESSO ``.pwi`` job.
+
+    Calibrated against empirical ICM UW Rysy GPU ``sacct MaxRSS`` measurements
+    (covering small bulk crystals, 16-18 atom transition-metal slabs at 40-160 Ry,
+    large-box isolated molecules, and BEEF-vdW / ensemble runs) with a 1.75x
+    headroom cushion to prevent OOM while avoiding over-requesting host RAM on
+    shared multi-GPU nodes (which triggers ``QOSMaxNodePerUserLimit``).
+
+    On CPU clusters with small per-core RAM (``mem_per_cpu_mb <= 4000``), keeps
+    the cluster default untouched because total RAM scales with ``ntasks``.
+    """
+    cap_mb = int(hpc_cfg.get("mem_per_cpu_mb", 2000))
+    if cap_mb <= 4000 or not pwi_path or not pwi_path.endswith(".pwi") or not os.path.isfile(pwi_path):
+        return cap_mb, "cluster default"
+
+    try:
+        with open(pwi_path, "r", encoding="utf-8", errors="replace") as fh:
+            pwi_txt = fh.read()
+        atoms_in = read(pwi_path, format="espresso-in")
+        nat = max(1, len(atoms_in))
+        vol_a3 = float(atoms_in.get_volume()) if atoms_in.cell is not None else 0.0
+
+        def _parse_float(pattern: str, default: float) -> float:
+            m = re.search(pattern, pwi_txt, re.IGNORECASE)
+            if not m:
+                return default
+            try:
+                return float(m.group(1).replace("d", "e").replace("D", "e"))
+            except ValueError:
+                return default
+
+        ecutwfc = max(20.0, _parse_float(r"\becutwfc\s*=\s*([0-9.+eEdD-]+)", 60.0))
+        ecutrho = max(4.0 * ecutwfc, _parse_float(r"\becutrho\s*=\s*([0-9.+eEdD-]+)", 8.0 * ecutwfc))
+
+        kpts_total = 1
+        m_kpts = re.search(r"K_POINTS\s+automatic\s*\n\s*(\d+)\s+(\d+)\s+(\d+)", pwi_txt, re.IGNORECASE)
+        if m_kpts:
+            kpts_total = max(1, int(m_kpts.group(1)) * int(m_kpts.group(2)) * int(m_kpts.group(3)))
+
+        m_calc = re.search(r"calculation\s*=\s*['\"]?([A-Za-z0-9_-]+)['\"]?", pwi_txt, re.IGNORECASE)
+        calc_type = m_calc.group(1).lower() if m_calc else "scf"
+        is_vdw_or_beef = bool(re.search(r"input_dft\s*=\s*['\"]?[^'\"\n]*(?:beef|vdw)", pwi_txt, re.IGNORECASE))
+
+        # 3D FFT charge-density grid scales with V * ecutrho^(3/2); dominates large vacuum boxes
+        # (e.g., isolated CO in a 15x15x15 A^3 box at 960 Ry uses ~14.2 GB MaxRSS on GPU QE 7.2).
+        fft_gb = 0.32 * (vol_a3 / 1000.0) * ((ecutrho / 320.0) ** 1.5)
+        # Wavefunction / band / k-point buffers + CUDA/NVHPC host mirrors
+        wf_gb = 0.16 * nat * ((ecutwfc / 80.0) ** 1.2) * (1.0 + 0.012 * min(kpts_total, 200))
+        base_gb = 1.5
+        dft_mult = 1.20 if is_vdw_or_beef else 1.0
+        ens_mult = 1.10 if calc_type == "ensemble" else 1.0
+        safety_factor = 1.75
+
+        total_gb = (base_gb + fft_gb + wf_gb) * dft_mult * ens_mult * safety_factor
+        raw_per_cpu_mb = (total_gb * 1000.0) / max(1, int(ntasks))
+        rounded_mb = int(math.ceil(raw_per_cpu_mb / 2000.0) * 2000)
+        floor_mb = min(6000, cap_mb)
+        final_mb = max(floor_mb, min(cap_mb, rounded_mb))
+        note = (
+            f"dynamic QE RAM: nat={nat}, V={vol_a3:.0f} A^3, "
+            f"ecut={ecutwfc:.0f}/{ecutrho:.0f} Ry, kpts={kpts_total}"
+            + (", BEEF/vdW" if is_vdw_or_beef else "")
+            + f" -> {final_mb}M (cap {cap_mb}M)"
+        )
+        return final_mb, note
+    except Exception:
+        return cap_mb, "fallback to cluster cap"
 
 
 def _read_qe_pwo_diagnostic(out_path: str, max_chars: int = 260) -> str:
@@ -773,11 +850,20 @@ def submit_and_monitor_job(
                     pass
 
         safe_stem = re.sub(r"[^A-Za-z0-9_.-]+", "_", os.path.splitext(inputFile)[0])[:24] or "job"
+        job_mem_mb, job_mem_note = _estimate_qe_mem_per_cpu_mb(
+            pwi_path,
+            resource_dict[inputFile]["ntasks"],
+            hpc_cfg,
+        )
+        print(
+            f"[DREAMS Resources] {inputFile}: ntasks={resource_dict[inputFile]['ntasks']}, "
+            f"runtime={resource_dict[inputFile]['runtime']} min, mem_per_cpu={job_mem_mb}M ({job_mem_note})"
+        )
         try:
             job_id = qa.submit_job(
                 working_directory=WORKING_DIRECTORY,
                 cores=resource_dict[inputFile]["ntasks"],
-                memory_max=hpc_cfg["mem_per_cpu_mb"],
+                memory_max=job_mem_mb,
                 queue="slurm",
                 job_name=f"dreams_{safe_stem}",
                 cores_max=resource_dict[inputFile]["ntasks"],

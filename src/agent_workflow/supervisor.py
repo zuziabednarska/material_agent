@@ -121,6 +121,10 @@ _ADSORPTION_ENERGY_TASK_RE = re.compile(
     r"\b(?:adsor[bp]tion|binding|chemisorption)\s+energ(?:y|ies)\b",
     re.IGNORECASE,
 )
+_BEEF_UNCERTAINTY_TASK_RE = re.compile(
+    r"\b(?:beef(?:-vdw)?|bayesian\s+error|uncertaint(?:y|ies))\b",
+    re.IGNORECASE,
+)
 _SCRIPT_GENERATION_RE = re.compile(
     r"\b(?:generate|write|create)\b[^.\n]{0,80}\b(?:input\s+script|input\s+file|script|\.pwi)\b",
     re.IGNORECASE,
@@ -354,6 +358,17 @@ def _validate_supervisor_action(
                         "does not exist in the working directory. Do NOT compute E_ads manually from raw "
                         ".pwo files. Choose action_type='plan' and assign DFT_Agent to call "
                         "calculate_formation_E on the converged slab, adsorbate, and slab+adsorbate jobs first."
+                    )
+            if user_input and _BEEF_UNCERTAINTY_TASK_RE.search(user_input):
+                beef_json_path = os.path.join(working_dir, "beef_analysis.json")
+                if not os.path.isfile(beef_json_path):
+                    raise ValueError(
+                        "Grounding error: the user requested BEEF-vdW uncertainty analysis, "
+                        "but 'beef_analysis.json' (produced by DFT_Agent's analyze_BEEF_result tool) "
+                        "does not exist in the working directory yet. You MUST run the 4 BEEF-vdW "
+                        "calculation='ensemble' jobs (relaxed clean slab, relaxed adsorbate, most favorable "
+                        "relaxed fcc, most favorable relaxed ontop) via HPC_Agent and then call "
+                        "analyze_BEEF_result via DFT_Agent before returning action_type='response'."
                     )
             mentioned = _ARTIFACT_FILENAME_RE.findall(response_text)
             missing = []

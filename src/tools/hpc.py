@@ -247,10 +247,17 @@ def add_resource_suggestion(
             if nat_in >= 8 and effective_ntasks < full_node:
                 effective_ntasks = full_node
                 floor_notes.append(f"ntasks raised to full node {effective_ntasks} (nat={nat_in})")
-            min_relax_rt = min(300, int(hpc_cfg["max_runtime_minutes"]))
+            is_beef_dft = bool(re.search(r"input_dft\s*=\s*['\"]?beef", pwi_txt, re.IGNORECASE))
+            base_relax_min = 420 if is_beef_dft else 300
+            min_relax_rt = min(base_relax_min, int(hpc_cfg["max_runtime_minutes"]))
             if nat_in >= 8 and calc_type in {"relax", "vc-relax"} and effective_runtime < min_relax_rt:
                 effective_runtime = min_relax_rt
                 floor_notes.append(f"runtime raised to {effective_runtime} min for slab {calc_type}")
+            elif calc_type == "ensemble":
+                min_ens_rt = min(180 if nat_in >= 8 else 60, int(hpc_cfg["max_runtime_minutes"]))
+                if effective_runtime < min_ens_rt:
+                    effective_runtime = min_ens_rt
+                    floor_notes.append(f"runtime raised to {effective_runtime} min for BEEF-vdW ensemble")
         except Exception:
             pass
 
@@ -583,7 +590,8 @@ def _verify_qe_job_output(
         return False, None, "missing 'JOB DONE.' (job crashed, timed out, or was cancelled)"
 
     is_relax = "bfgs geometry optimization" in pwo_low
-    if not is_relax and pwi_path and os.path.isfile(pwi_path):
+    is_ensemble = False
+    if pwi_path and os.path.isfile(pwi_path):
         try:
             with open(pwi_path, "r", errors="replace") as f:
                 pwi_text = f.read()
@@ -592,13 +600,19 @@ def _verify_qe_job_output(
                 pwi_text,
                 re.IGNORECASE,
             )
-            if m_calc and m_calc.group(1).lower() in {"relax", "vc-relax"}:
-                is_relax = True
+            if m_calc:
+                c_val = m_calc.group(1).lower()
+                if c_val in {"relax", "vc-relax"}:
+                    is_relax = True
+                elif c_val == "ensemble":
+                    is_ensemble = True
         except OSError:
             pass
 
     if is_relax and "bfgs converged" not in pwo_low:
         return False, None, "BFGS geometry optimization did NOT converge (missing 'bfgs converged')"
+    if is_ensemble and "beefens 2000 ensemble energies" not in pwo_low:
+        return False, None, "BEEF-vdW ensemble output missing 'BEEFens 2000 ensemble energies' block"
 
     try:
         tmp = read(out_path)

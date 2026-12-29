@@ -14,6 +14,8 @@ import pandas as pd
 from ase.eos import EquationOfState
 from ase.io import read
 from langchain_core.tools import tool
+import matplotlib
+matplotlib.use("Agg")
 from matplotlib import pyplot as plt
 from matplotlib import rcParams
 
@@ -548,107 +550,207 @@ def get_kspacing_ecutwfc(
     return ans + detail
 
 
+def _resolve_beef_pwo_path(raw_path: str, working_dir: str) -> str:
+    """Resolve a BEEF-vdW ensemble `.pwi` or `.pwo` path safely inside `working_dir`."""
+    cleaned = (raw_path or "").strip()
+    if not cleaned:
+        return cleaned
+    candidates = []
+    if os.path.isabs(cleaned):
+        candidates.append(cleaned)
+        if not cleaned.endswith(".pwo"):
+            candidates.append(cleaned + ".pwo")
+    else:
+        norm = cleaned.lstrip("./")
+        base = os.path.basename(norm)
+        for cand in (
+            cleaned,
+            os.path.join(working_dir, norm),
+            os.path.join(working_dir, base),
+        ):
+            candidates.append(cand)
+            if not cand.endswith(".pwo"):
+                candidates.append(cand + ".pwo")
+    for cand in candidates:
+        if os.path.isfile(cand):
+            return cand
+    fallback = os.path.join(working_dir, os.path.basename(cleaned))
+    if not fallback.endswith(".pwo"):
+        fallback += ".pwo"
+    return fallback
+
+
 @tool
 def analyze_BEEF_result(
-    slabFilePath: Annotated[str, "the slab calculation file"],
-    adsorbateFilePath: Annotated[str, "the adsorbate calculation file"],
-    ontopFilePath: Annotated[str, "the slab with ontop adsorbate calculation file"],
-    fccFilePath: Annotated[str, "the slab with fcc adsorbate calculation file"],
+    slabFilePath: Annotated[str, "the slab BEEF ensemble calculation file (.pwi or .pwi.pwo)"],
+    adsorbateFilePath: Annotated[str, "the adsorbate BEEF ensemble calculation file (.pwi or .pwi.pwo)"],
+    ontopFilePath: Annotated[str, "the slab with ontop adsorbate BEEF ensemble calculation file (.pwi or .pwi.pwo)"],
+    fccFilePath: Annotated[str, "the slab with fcc adsorbate BEEF ensemble calculation file (.pwi or .pwi.pwo)"],
 ) -> str:
-    '''Read the BEEF output, calculate the abrosption energy and analyze the BEEF result'''
-    WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
-    DirOfInterests = WORKING_DIRECTORY.split('/')[-1]
+    '''Read the BEEF-vdW ensemble outputs, compute adsorption energy distributions and uncertainty, and save artifacts to WORKING_DIRECTORY.'''
+    WORKING_DIRECTORY = var.my_WORKING_DIRECTORY or os.getcwd()
+    raw_paths = [slabFilePath, adsorbateFilePath, ontopFilePath, fccFilePath]
+    labels = ["slab", "adsorbate", "ontop", "fcc"]
+    resolved_paths = []
+    ref_energies = []
 
-    PathList = [slabFilePath, adsorbateFilePath, ontopFilePath, fccFilePath]
-
-    for i in range(len(PathList)):
-        tmp = PathList[i]
+    for label, raw in zip(labels, raw_paths):
+        resolved = _resolve_beef_pwo_path(raw, WORKING_DIRECTORY)
+        if not os.path.isfile(resolved):
+            return (
+                f"Invalid {label} BEEF output path '{raw}' (resolved to '{resolved}'): file not found. "
+                f"Please pass the exact ensemble .pwi or .pwi.pwo filename from CANVAS['finished_job_list']."
+            )
         try:
-            if not PathList[i].startswith(DirOfInterests) and not PathList[i].startswith(f'./{DirOfInterests}') and not PathList[i].startswith('/nfs'):
-                PathList[i] = os.path.join(WORKING_DIRECTORY, PathList[i]) + '.pwo'
-            _ = read(PathList[i])
-        except Exception:
-            if os.path.exists(PathList[i]):
-                return f"{tmp} did not finish successfully."
-            return f"Invalid input atoms directory: {tmp}. make sure to supply either absolute path, or relative path starting with './{DirOfInterests}'. Please check the path in canvas and try again."
+            atoms_ref = read(resolved)
+            ref_energies.append(float(atoms_ref.get_potential_energy()))
+        except Exception as exc:
+            return f"{raw} ({resolved}) did not finish successfully ({exc})."
+        resolved_paths.append(resolved)
 
-    slab_e = read_BEEF_output(PathList[0])
-    if slab_e == "WrongCalc":
+    slab_e = read_BEEF_output(resolved_paths[0])
+    if isinstance(slab_e, str):
         return "Please run slab ensemble calculation using BEEF-vdW with relaxed slab structure! Do not proceed any further!"
-    adsorbate_e = read_BEEF_output(PathList[1])
-    if adsorbate_e == "WrongCalc":
+    adsorbate_e = read_BEEF_output(resolved_paths[1])
+    if isinstance(adsorbate_e, str):
         return "Please run adsorbate ensemble calculation using BEEF-vdW with relaxed adsorbate structure! Do not proceed any further!"
-    ontop_e = read_BEEF_output(PathList[2])
-    if ontop_e == "WrongCalc":
+    ontop_e = read_BEEF_output(resolved_paths[2])
+    if isinstance(ontop_e, str):
         return "Please run ontop ensemble calculation using BEEF-vdW with relaxed slab and adsorbate structure! Do not proceed any further!"
-    fcc_e = read_BEEF_output(PathList[3])
-    if fcc_e == "WrongCalc":
+    fcc_e = read_BEEF_output(resolved_paths[3])
+    if isinstance(fcc_e, str):
         return "Please run fcc ensemble calculation using BEEF-vdW with relaxed slab and adsorbate structure! Do not proceed any further!"
 
-    try:
-        energy_dict = {
-            'clean': slab_e,
-            'CO': adsorbate_e,
-            'ontop_down': ontop_e,
-            'fcc_down': fcc_e,
-        }
+    n_ens = min(len(slab_e), len(adsorbate_e), len(ontop_e), len(fcc_e))
+    slab_e = np.asarray(slab_e[:n_ens], dtype=float)
+    adsorbate_e = np.asarray(adsorbate_e[:n_ens], dtype=float)
+    ontop_e = np.asarray(ontop_e[:n_ens], dtype=float)
+    fcc_e = np.asarray(fcc_e[:n_ens], dtype=float)
 
-        fontsize = 15
-        plot_settings = {
+    ontop_formation = ontop_e - slab_e - adsorbate_e
+    fcc_formation = fcc_e - slab_e - adsorbate_e
+    formation_energy_diff = ontop_formation - fcc_formation  # >0 => fcc more stable than ontop
+
+    ref_ontop_ads = ref_energies[2] - ref_energies[0] - ref_energies[1]
+    ref_fcc_ads = ref_energies[3] - ref_energies[0] - ref_energies[1]
+    ref_diff = ref_ontop_ads - ref_fcc_ads
+
+    csv_path = os.path.join(WORKING_DIRECTORY, "energies.csv")
+    png_path = os.path.join(WORKING_DIRECTORY, "energy_distribution.png")
+    json_path = os.path.join(WORKING_DIRECTORY, "beef_analysis.json")
+
+    energy_dict = {
+        "clean": slab_e,
+        "CO": adsorbate_e,
+        "ontop": ontop_e,
+        "fcc": fcc_e,
+        "E_ads_ontop_eV": ontop_formation,
+        "E_ads_fcc_eV": fcc_formation,
+        "delta_ontop_minus_fcc_eV": formation_energy_diff,
+    }
+    df = pd.DataFrame(energy_dict)
+    df.to_csv(csv_path, index=False)
+
+    plot_saved = False
+    try:
+        fontsize = 14
+        rcParams.update({
             "axes.labelsize": fontsize,
             "axes.labelweight": "bold",
             "xtick.labelsize": fontsize,
             "ytick.labelsize": fontsize,
-            "xtick.major.size": 7,
-            "ytick.major.size": 7,
-            "xtick.major.width": 2.0,
-            "ytick.major.width": 2.0,
             "xtick.direction": "in",
             "ytick.direction": "in",
             "font.size": fontsize,
-            "axes.linewidth": 2.0,
-            "lines.dashed_pattern": [5, 2.5],
-            "lines.markersize": 10,
-            "lines.linewidth": 2,
-            "lines.markeredgewidth": 1,
-            "legend.fontsize": fontsize,
+            "axes.linewidth": 1.8,
+            "legend.fontsize": 12,
             "legend.frameon": False,
-            'figure.figsize': [6, 6],
-        }
-        rcParams.update(plot_settings)
+        })
+        fig, ax = plt.subplots(figsize=(7, 5))
+        ax.hist(fcc_formation, bins=50, color="blue", alpha=0.65, label=f"FCC (mean={fcc_formation.mean():.3f}+/-{fcc_formation.std():.3f} eV)")
+        ax.axvline(fcc_formation.mean(), color="navy", linestyle=":", linewidth=2)
+        ax.hist(ontop_formation, bins=50, color="red", alpha=0.65, label=f"Ontop (mean={ontop_formation.mean():.3f}+/-{ontop_formation.std():.3f} eV)")
+        ax.axvline(ontop_formation.mean(), color="darkred", linestyle="-.", linewidth=2)
+        ax.legend()
+        ax.set_xlabel("Adsorption Energy (eV)")
+        ax.set_ylabel("Frequency")
+        ax.set_title("BEEF-vdW Ensemble Adsorption Energy Distribution")
+        fig.savefig(png_path, dpi=300, bbox_inches="tight")
+        plt.close(fig)
+        plot_saved = True
+    except Exception as exc:
+        print(f"Failed to plot the energy distribution: {exc}")
 
-        df = pd.DataFrame(energy_dict)
-        df.to_csv('energies.csv', index=False)
-        ads_fcc = df['fcc_down'] - df['clean'] - df['CO']
-        ads_ontop = df['ontop_down'] - df['clean'] - df['CO']
+    n_prefer_fcc = int(np.sum(formation_energy_diff > 0.0))
+    n_prefer_ontop = int(np.sum(formation_energy_diff < 0.0))
+    pct_fcc = 100.0 * n_prefer_fcc / max(1, n_ens)
+    pct_ontop = 100.0 * n_prefer_ontop / max(1, n_ens)
 
-        fig = plt.figure(figsize=(6, 5))
-        ax = fig.add_axes([0, 0, 1, 1])
-        ax.hist(ads_fcc, bins=50, color='blue', alpha=0.7, label='FCC')
-        ax.axvline(ads_fcc.mean(), color='k', linestyle=':', linewidth=2, label='FCC mean')
-        ax.hist(ads_ontop, bins=50, color='red', alpha=0.7, label='Ontop')
-        ax.axvline(ads_ontop.mean(), color='k', linestyle='-.', linewidth=2, label='Ontop mean')
-        plt.legend()
-        plt.xlabel('Adsorption Energy (eV)')
-        plt.ylabel('Frequency')
-        plt.savefig('energy_distribution.png', dpi=300, bbox_inches='tight')
-    except Exception:
-        print("Failed to plot the energy distribution.")
-
-    ontop_formation = ontop_e - slab_e - adsorbate_e
-    fcc_formation = fcc_e - slab_e - adsorbate_e
-
-    print(f"ontop formation energy: {ontop_formation.mean()} eV")
-    print(f"fcc formation energy: {fcc_formation.mean()} eV")
-    formation_energy_diff = ontop_formation - fcc_formation
-
-    if formation_energy_diff.all() > 0:
-        result = f"fcc is more stable than ontop by average {formation_energy_diff.mean()} eV"
-    elif formation_energy_diff.all() < 0:
-        result = f"ontop is more stable than fcc by average {abs(formation_energy_diff.mean())} eV"
+    if bool((formation_energy_diff > 0.0).all()):
+        preference_summary = (
+            f"All {n_ens}/{n_ens} (100.0%) BEEF-vdW ensemble functionals prefer fcc over ontop "
+            f"by {formation_energy_diff.mean():.4f} +/- {formation_energy_diff.std():.4f} eV."
+        )
+    elif bool((formation_energy_diff < 0.0).all()):
+        preference_summary = (
+            f"All {n_ens}/{n_ens} (100.0%) BEEF-vdW ensemble functionals prefer ontop over fcc "
+            f"by {abs(formation_energy_diff.mean()):.4f} +/- {formation_energy_diff.std():.4f} eV."
+        )
     else:
-        result = f" {sum(formation_energy_diff > 0)} xc functionals prefer fcc, {sum(formation_energy_diff < 0)} xc functionals prefer ontop"
-    return result
+        preference_summary = (
+            f"{n_prefer_fcc}/{n_ens} ({pct_fcc:.1f}%) BEEF-vdW ensemble functionals prefer fcc, "
+            f"and {n_prefer_ontop}/{n_ens} ({pct_ontop:.1f}%) prefer ontop "
+            f"(Delta E = E_ads(ontop) - E_ads(fcc) = {formation_energy_diff.mean():+.4f} +/- {formation_energy_diff.std():.4f} eV)."
+        )
+
+    summary_payload = {
+        "n_ensemble": int(n_ens),
+        "reference_E_ads_fcc_eV": round(float(ref_fcc_ads), 6),
+        "reference_E_ads_ontop_eV": round(float(ref_ontop_ads), 6),
+        "reference_delta_ontop_minus_fcc_eV": round(float(ref_diff), 6),
+        "ensemble_E_ads_fcc_mean_eV": round(float(fcc_formation.mean()), 6),
+        "ensemble_E_ads_fcc_std_eV": round(float(fcc_formation.std()), 6),
+        "ensemble_E_ads_ontop_mean_eV": round(float(ontop_formation.mean()), 6),
+        "ensemble_E_ads_ontop_std_eV": round(float(ontop_formation.std()), 6),
+        "delta_ontop_minus_fcc_mean_eV": round(float(formation_energy_diff.mean()), 6),
+        "delta_ontop_minus_fcc_std_eV": round(float(formation_energy_diff.std()), 6),
+        "n_prefer_fcc": n_prefer_fcc,
+        "n_prefer_ontop": n_prefer_ontop,
+        "pct_prefer_fcc": round(pct_fcc, 2),
+        "pct_prefer_ontop": round(pct_ontop, 2),
+        "preference_summary": preference_summary,
+        "input_files": {
+            "slab": os.path.basename(resolved_paths[0]),
+            "adsorbate": os.path.basename(resolved_paths[1]),
+            "ontop": os.path.basename(resolved_paths[2]),
+            "fcc": os.path.basename(resolved_paths[3]),
+        },
+        "artifacts": {
+            "json": "beef_analysis.json",
+            "csv": "energies.csv",
+            "plot": "energy_distribution.png" if plot_saved else None,
+        },
+    }
+    with open(json_path, "w", encoding="utf-8") as jf:
+        json.dump(summary_payload, jf, indent=2)
+    CANVAS.write("beef_analysis", summary_payload, overwrite=True)
+
+    print(f"ontop formation energy: {ontop_formation.mean():.4f} +/- {ontop_formation.std():.4f} eV")
+    print(f"fcc formation energy: {fcc_formation.mean():.4f} +/- {fcc_formation.std():.4f} eV")
+    print(f"delta (ontop - fcc): {formation_energy_diff.mean():+.4f} +/- {formation_energy_diff.std():.4f} eV")
+
+    return (
+        f"BEEF-vdW ensemble analysis complete (N={n_ens}). "
+        f"Reference BEEF-vdW: E_ads(fcc) = {ref_fcc_ads:.4f} eV, E_ads(ontop) = {ref_ontop_ads:.4f} eV, "
+        f"Delta E (ontop - fcc) = {ref_diff:+.4f} eV. "
+        f"Ensemble statistics: E_ads(fcc) = {fcc_formation.mean():.4f} +/- {fcc_formation.std():.4f} eV, "
+        f"E_ads(ontop) = {ontop_formation.mean():.4f} +/- {ontop_formation.std():.4f} eV, "
+        f"Delta E (ontop - fcc) = {formation_energy_diff.mean():+.4f} +/- {formation_energy_diff.std():.4f} eV. "
+        f"{preference_summary} "
+        f"Saved beef_analysis.json, energies.csv"
+        + (", energy_distribution.png" if plot_saved else "")
+        + " in working directory."
+    )
 
 
 @tool

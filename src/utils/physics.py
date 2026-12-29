@@ -225,24 +225,33 @@ def read_BEEF_output(file_path: str):
         numpy.ndarray | str: Array of absolute ensemble energies (in eV), or the
         string ``"WrongCalc"`` if the BEEF ensemble block is missing.
     """
-    with open(file_path, 'r') as f:
+    with open(file_path, 'r', encoding='utf-8', errors='replace') as f:
         lines = f.readlines()
     atoms = read(file_path)
-    reference = atoms.get_potential_energy()
-    start_index = 0
-    end_index = 0
+    reference = float(atoms.get_potential_energy())
+    start_index = None
+    end_index = None
     for i, line in enumerate(lines):
         if 'BEEFens 2000 ensemble energies' in line:
             start_index = i + 1
-        if 'BEEF-vdW xc energy contributions' in line:
-            end_index = i - 2
+        elif start_index is not None and 'BEEF-vdW xc energy contributions' in line:
+            end_index = i
+            break
 
-    if start_index == 0 or end_index == 0:
+    if start_index is None or end_index is None or end_index <= start_index:
         return "WrongCalc"
 
     energies = []
-    for i in range(start_index, end_index + 1):
-        line = lines[i].split()
-        energies.append(float(line[0]) + reference)
+    for i in range(start_index, end_index):
+        parts = lines[i].split()
+        if not parts:
+            continue
+        try:
+            energies.append(float(parts[0]) + reference)
+        except ValueError:
+            continue
 
-    return np.array(energies)
+    if not energies:
+        return "WrongCalc"
+
+    return np.array(energies, dtype=float)

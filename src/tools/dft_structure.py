@@ -552,10 +552,11 @@ def write_QE_script_w_ASE(
     if ensembleCalculation and calculation != 'ensemble':
         return "When running ensemble calculation, please set calculation to 'ensemble'."
 
-    if calculation == 'ensemble':
-        if not inputAtomsDir.endswith('.pwi'):
-            return "inputAtomsDir must be a .pwi file with relaxed structure when running ensemble calculation with BEEF-vdW functional."
-        if input_dft != 'BEEF-vdW':
+    if str(calculation).strip().lower() == 'ensemble':
+        cleaned_atoms_in = (inputAtomsDir or "").strip()
+        if not (cleaned_atoms_in.endswith('.pwi') or cleaned_atoms_in.endswith('.pwi.pwo')):
+            return "inputAtomsDir must be a converged .pwi (or .pwi.pwo) file with relaxed structure when running ensemble calculation with BEEF-vdW functional."
+        if str(input_dft).strip().upper() != 'BEEF-VDW':
             return "input_dft must be 'BEEF-vdW' when running ensemble calculation."
 
     if len(listofElements) != len(ppfiles) or not listofElements:
@@ -804,7 +805,7 @@ def write_QE_script_w_ASE(
     # prevent accidentally using an overly dense kspacing on 2D slabs.
     opt_params = CANVAS.canvas.get("optimal_convergence_params")
     is_production_relax = (
-        calc_low in {"relax", "vc-relax"}
+        calc_low in {"relax", "vc-relax", "ensemble"}
         and "template" not in os.path.basename(filename).lower()
         and isinstance(opt_params, dict)
     )
@@ -942,7 +943,19 @@ def write_QE_script_w_ASE(
           kpts=tuple(kpoints)
           )
 
-    effective_ready_to_run = bool(ready_to_run_job) or is_production_relax
+    if calc_low == "ensemble":
+        try:
+            with open(filenameWDir, "r", encoding="utf-8", errors="replace") as ef:
+                pwi_written = ef.read()
+            if "&ions" not in pwi_written.lower():
+                pwi_written = pwi_written.replace("ATOMIC_SPECIES", "&IONS\n/\nATOMIC_SPECIES", 1)
+                with open(filenameWDir, "w", encoding="utf-8") as ef:
+                    ef.write(pwi_written)
+        except OSError:
+            pass
+
+    is_production_ensemble = calc_low == "ensemble" and "template" not in os.path.basename(filename).lower()
+    effective_ready_to_run = bool(ready_to_run_job) or is_production_relax or is_production_ensemble
     if not effective_ready_to_run:
         destiJobList = 'scratch_job_list'
     else:

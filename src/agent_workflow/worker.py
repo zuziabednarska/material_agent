@@ -343,6 +343,27 @@ STRICT SCOPE RULE:
                     f"(Actual files on disk matching .traj/.xyz/.pwi: {sorted(f for f in post_rel_files if f.endswith(('.traj', '.xyz', '.pwi')))})"
                 )
         step_str = str(task.step or "")
+        # Verify that any explicitly named target .traj/.pwi output file(s) requested
+        # in the assigned step actually exist on disk (prevents DFT_Agent from calling
+        # generate_myAdsorbate on CO_isolated.traj instead of add_myAdsorbate for
+        # Pt_CO_ontop_0deg.traj and silently skipping configurations).
+        if re.search(r"\b(?:add|create|generate|write|save|build|place|produce)\b", step_str, re.IGNORECASE):
+            requested_targets = _DFT_CLAIMED_FILE_RE.findall(step_str)
+            missing_targets = []
+            for rf in requested_targets:
+                rf_low = rf.lstrip("./").replace("\\", "/").lower()
+                rf_base = os.path.basename(rf_low)
+                if "<" in rf_low or ">" in rf_low or "*" in rf_low:
+                    continue
+                if rf_low.endswith((".traj", ".xyz", ".pwi")):
+                    if rf_low not in post_rel_files and rf_base not in post_base_files:
+                        if rf not in missing_targets and rf not in missing_claimed:
+                            missing_targets.append(rf)
+            if missing_targets:
+                warnings_list.append(
+                    f"Assigned step requested creating {missing_targets}, but those file(s) STILL DO NOT EXIST on disk! "
+                    "Do NOT treat this step as completed — call add_myAdsorbate / write_QE_script_w_ASE to create them."
+                )
         if (
             not missing_claimed
             and _DFT_CREATE_PWI_STEP_RE.search(step_str)

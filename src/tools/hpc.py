@@ -472,11 +472,14 @@ def _estimate_qe_mem_per_cpu_mb(
         # Wavefunction / band / k-point buffers + CUDA/NVHPC host mirrors
         wf_gb = 0.16 * nat * ((ecutwfc / 80.0) ** 1.2) * (1.0 + 0.012 * min(kpts_total, 200))
         base_gb = 1.5
-        dft_mult = 1.20 if is_vdw_or_beef else 1.0
+        # Non-local vdW-DF / BEEF-vdW allocates ~20 complex 3D spline arrays on the
+        # dense FFT grid (~3.5x FFT memory vs PBE, empirically observed on Job 224356).
+        fft_vdw_mult = 3.50 if is_vdw_or_beef else 1.0
+        wf_vdw_mult = 1.15 if is_vdw_or_beef else 1.0
         ens_mult = 1.10 if calc_type == "ensemble" else 1.0
         safety_factor = 1.75
 
-        total_gb = (base_gb + fft_gb + wf_gb) * dft_mult * ens_mult * safety_factor
+        total_gb = (base_gb + fft_gb * fft_vdw_mult + wf_gb * wf_vdw_mult) * ens_mult * safety_factor
         raw_per_cpu_mb = (total_gb * 1000.0) / max(1, int(ntasks))
         rounded_mb = int(math.ceil(raw_per_cpu_mb / 2000.0) * 2000)
         floor_mb = min(6000, cap_mb)

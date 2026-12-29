@@ -139,7 +139,10 @@ def generate_myAdsorbate(symbols: Annotated[str, "Element symbols of the adsorba
         tmpAtoms = Atoms(symbols=clean_symbols, positions=positions)
     except Exception as exc:
         return f"Failed to build adsorbate '{symbols}' (normalized '{clean_symbols}') with positions={positions}: {type(exc).__name__}: {exc}"
-    tmpAtoms.center(vacuum=10.0)
+    # 6.5 A padding per side gives >=13 A periodic image separation (<0.05 meV
+    # finite-size error for small adsorbates like CO) while cutting 3D FFT grid
+    # volume by 3.5x vs vacuum=10.0 (preventing >48 GB vdW-DF/BEEF-vdW OOM).
+    tmpAtoms.center(vacuum=6.5)
     out_path = os.path.join(WORKING_DIRECTORY, "adsorbates", clean_name)
     write(out_path, tmpAtoms)
     rela_path = f"adsorbates/{clean_name}"

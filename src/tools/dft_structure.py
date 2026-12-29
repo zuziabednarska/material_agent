@@ -905,9 +905,10 @@ def write_QE_script_w_ASE(
                 slab_defaults["mixing_beta"] = 0.3
             if effective_electron_maxstep < 150:
                 effective_electron_maxstep = 150
-        if calc_low in {"relax", "vc-relax"}:
+        if calc_low in {"relax", "vc-relax", "ensemble"}:
             if "nosym" not in additional_lower:
                 slab_defaults["nosym"] = True
+        if calc_low in {"relax", "vc-relax"}:
             if "forc_conv_thr" not in additional_lower:
                 # Standard surface-catalysis force convergence threshold:
                 # 2.0e-3 Ry/bohr (~0.051 eV/A, matching VASP EDIFFG=-0.05 / ASE fmax=0.05 eV/A).

@@ -454,12 +454,27 @@ def _validate_supervisor_action(
                         "directory yet. You MUST complete the required relaxations and call "
                         "calculate_formation_E (via DFT_Agent) before returning action_type='response'."
                     )
+                # First-principles accuracy gate: ensure adsorption slab used DFT-computed bulk a_DFT
+                # and all adsorption_energies.json entries have consistent plane-wave cutoffs.
+                if not os.path.isfile(os.path.join(working_dir, "lattice_constant.json")):
+                    raise ValueError(
+                        "First-principles self-consistency error: 'lattice_constant.json' is missing, "
+                        "meaning the substrate slab was NOT built from a DFT-computed equilibrium bulk lattice constant a_DFT! "
+                        "Compute the substrate bulk equilibrium lattice constant via EOS first, rebuild the surface with a_DFT, "
+                        "and relax the adsorption configurations so there is zero artificial lattice strain."
+                    )
                 if re.search(r"\bfcc\b", user_input, re.IGNORECASE) and re.search(r"\bon[-\s]?top\b", user_input, re.IGNORECASE):
                     multi_json_path = os.path.join(working_dir, "adsorption_energies.json")
                     if os.path.isfile(multi_json_path):
                         try:
                             ads_data = json.load(open(multi_json_path, "r", encoding="utf-8"))
                             configs = ads_data.get("configurations") or []
+                            inconsistent = [c.get("system_output") for c in configs if c.get("cutoffs_consistent") is False]
+                            if inconsistent:
+                                raise ValueError(
+                                    f"Scientific consistency error: adsorption_energies.json contains configuration(s) "
+                                    f"with inconsistent ecutwfc/ecutrho cutoffs ({inconsistent}). Re-run relaxations with identical cutoffs."
+                                )
                             sys_names = [str(c.get("system_output", "")).lower() for c in configs]
                             has_fcc = any("fcc" in n for n in sys_names)
                             has_ontop = any("ontop" in n or "on_top" in n or "on-top" in n for n in sys_names)
@@ -484,6 +499,30 @@ def _validate_supervisor_action(
                                     f"but 'adsorption_energies.json' currently has {len(configs)} entry/entries ({sys_names}) "
                                     f"and is MISSING site(s) {missing_sites}.{hint}"
                                 )
+                            # When orientations 0, 90, 180 are explicitly requested for both fcc and ontop,
+                            # verify all 6 site x orientation configurations were evaluated.
+                            asks_0_90_180 = (
+                                bool(re.search(r"\b0\b", user_input))
+                                and bool(re.search(r"\b90\b", user_input))
+                                and bool(re.search(r"\b180\b", user_input))
+                            )
+                            if asks_0_90_180:
+                                missing_cfgs = []
+                                for site_lbl in ("fcc", "ontop"):
+                                    for ang in ("0", "90", "180"):
+                                        pat = re.compile(
+                                            rf"(?:{site_lbl}|on[_-]?top)" if site_lbl == "ontop" else r"fcc"
+                                        )
+                                        ang_pat = re.compile(rf"(?:^|[_-]){ang}(?:deg)?(?:[_.-]|$)")
+                                        if not any(pat.search(n) and ang_pat.search(n) for n in sys_names):
+                                            missing_cfgs.append(f"{site_lbl}_{ang}deg")
+                                if missing_cfgs:
+                                    raise ValueError(
+                                        f"Completeness error: user requested orientations (0, 90, 180) at both fcc and ontop, "
+                                        f"but 'adsorption_energies.json' is missing {missing_cfgs} (present: {sys_names}). "
+                                        f"Generate, relax, and evaluate the missing configuration(s) via add_myAdsorbate -> "
+                                        f"write_QE_script_w_ASE -> HPC_Agent -> calculate_formation_E before finishing."
+                                    )
                         except ValueError:
                             raise
                         except Exception:
@@ -731,6 +770,31 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             "Once all independent .pwi inputs for the current stage are generated, you MUST delegate to "
             "HPC_Agent to submit & monitor them before reading their outputs or finishing!]"
         )
+    user_in_live = state.get("input") or ""
+    if (
+        re.search(r"\badsor[bp]", user_in_live, re.IGNORECASE)
+        and var.my_WORKING_DIRECTORY
+        and not os.path.isfile(os.path.join(var.my_WORKING_DIRECTORY, "lattice_constant.json"))
+    ):
+        fin_live = list(CANVAS.canvas.get("finished_job_list") or [])
+        bulk_eos_idxs = [
+            i for i, jn in enumerate(fin_live)
+            if isinstance(jn, str) and re.search(r"_(?:0\.9[0-9]*|1\.0[0-9]*|1\.1[0-9]*)\.pwi$", os.path.basename(jn), re.IGNORECASE)
+        ]
+        if len(bulk_eos_idxs) >= 3:
+            canvas_state += (
+                f"\n[FIRST-PRINCIPLES STEP 0 ALERT: Bulk EOS jobs are COMPLETED at finished_job_list indices {bulk_eos_idxs}! "
+                f"Assign DFT_Agent to call calculate_lc(jobFileIdx={bulk_eos_idxs}) now to record a_DFT in lattice_constant.json "
+                "before calling generateSurface_and_getPossibleSite.]"
+            )
+        else:
+            canvas_state += (
+                "\n[FIRST-PRINCIPLES STEP 0 (REQUIRED): 'lattice_constant.json' does not exist yet! "
+                "Before building any surface slab via generateSurface_and_getPossibleSite, compute the substrate metal's "
+                "equilibrium bulk lattice constant a_DFT via EOS using the SAME XC functional and pseudopotential "
+                "(init_structure_data -> find_pseudopotential -> write_QE_script_w_ASE(ecutwfc=100, kspacing=0.15, ready_to_run_job=False) "
+                "-> generate_eos_test(kspacing=0.15, ecutwfc=100) -> HPC_Agent -> calculate_lc).]"
+            )
     req_systems_live = _extract_requested_lattice_systems(state.get("input"))
     if len(req_systems_live) > 1:
         done_els_live = _get_completed_lattice_elements(var.my_WORKING_DIRECTORY)

@@ -5,6 +5,7 @@ Bound to ``DFT_Agent`` in :mod:`src.agent_workflow.graph`.
 
 import contextlib
 import io
+import json
 import os
 import re
 from typing import Annotated, Any, Dict, List, Literal, Optional, Tuple
@@ -52,6 +53,39 @@ def init_structure_data(
     return f"Created atoms saved in {saveDir} (recorded on CANVAS under '{canvas_key}': '{filename}')"
 
 
+
+def _lookup_dft_lattice_constant(species: str, working_dir: Optional[str]) -> Optional[float]:
+    """Return DFT-computed equilibrium bulk lattice constant (A) for ``species`` from ``lattice_constant.json`` or CANVAS."""
+    target_el = (species or "").strip()
+    if not target_el:
+        return None
+    sources = []
+    if working_dir:
+        lc_path = os.path.join(working_dir, "lattice_constant.json")
+        if os.path.isfile(lc_path):
+            try:
+                with open(lc_path, "r", encoding="utf-8") as fh:
+                    data = json.load(fh)
+                if isinstance(data, dict):
+                    sources.append(data)
+            except Exception:
+                pass
+    canvas_lc = CANVAS.canvas.get("lattice_constants")
+    if isinstance(canvas_lc, dict):
+        sources.append(canvas_lc)
+    for data in sources:
+        for formula_key, entry in data.items():
+            m_el = re.match(r"^([A-Z][a-z]?)", str(formula_key).strip())
+            if m_el and m_el.group(1) == target_el and isinstance(entry, dict):
+                val = entry.get("lattice_constant_angstrom")
+                if val is not None:
+                    try:
+                        return float(val)
+                    except (TypeError, ValueError):
+                        pass
+    return None
+
+
 @tool
 def generateSurface_and_getPossibleSite(species: Annotated[str, "Element symbol"],
                                         crystal_structures: Annotated[str, "Crystal structure. Must be one of sc, fcc, bcc, tetragonal, bct, hcp, rhombohedral, orthorhombic, mcl, diamond, zincblende, rocksalt, cesiumchloride, fluorite or wurtzite."],
@@ -71,11 +105,24 @@ def generateSurface_and_getPossibleSite(species: Annotated[str, "Element symbol"
         return f"Invalid supercell_dim={effective_dim}: all dimensions must be >= 1."
 
     effective_a_dict = dict(a_dict) if isinstance(a_dict, dict) else {}
-    if species not in effective_a_dict:
-        if species == "Pt":
-            effective_a_dict["Pt"] = 3.92
-        else:
-            return f"Invalid a_dict={a_dict}: missing lattice parameter for species '{species}'."
+    dft_a = _lookup_dft_lattice_constant(species, var.my_WORKING_DIRECTORY)
+    if dft_a is None:
+        return (
+            f"First-principles self-consistency guard: no DFT-computed bulk equilibrium lattice constant "
+            f"for '{species}' exists in 'lattice_constant.json' yet! Building a DFT slab from an experimental "
+            f"or guessed lattice parameter (e.g., {effective_a_dict.get(species, 3.92)} A) introduces artificial "
+            "lateral strain (~1-2% in PBE) that shifts surface adsorption energies and site preferences by "
+            "30-50 meV. You MUST compute the bulk equilibrium lattice constant a_DFT FIRST with the EXACT "
+            "SAME XC functional and pseudopotential: "
+            f"(1) init_structure_data('{species}', '{crystal_structures}', <initial_a>) -> "
+            f"(2) find_pseudopotential('{species}') -> "
+            "(3) write_QE_script_w_ASE(..., calculation='scf', ecutwfc=100, kspacing=0.15, input_dft=<same XC>, ready_to_run_job=False) -> "
+            "(4) generate_eos_test(..., kspacing=0.15, ecutwfc=100) -> (5) HPC_Agent -> (6) calculate_lc(...) -> "
+            "then call generateSurface_and_getPossibleSite using that computed a_DFT."
+        )
+    # Enforce the DFT-computed equilibrium lattice constant automatically (zero experimental strain)
+    effective_a_dict[species] = round(dft_a, 6)
+    CANVAS.write(f"surface_lattice_a_{species}", round(dft_a, 6), overwrite=True)
 
     effective_fixed_layers = max(0, min(int(n_fixed_layers), max(0, effective_dim[-1] - 1)))
 
@@ -117,7 +164,8 @@ def generateSurface_and_getPossibleSite(species: Annotated[str, "Element symbol"
     CANVAS.write("clean_surface_path", relaPath, overwrite=True)
     return (
         f"the surface generated is saved at {relaPath} "
-        f"(supercell_dim={effective_dim}, nat={len(mySurface)}, n_fixed_layers={effective_fixed_layers}, "
+        f"(a_DFT={effective_a_dict[species]:.5f} A from bulk DFT EOS, supercell_dim={effective_dim}, "
+        f"nat={len(mySurface)}, n_fixed_layers={effective_fixed_layers}, "
         f"recorded on CANVAS under 'clean_surface_path'), "
         f"available adsorbate sites are: {mySites_str}"
     )
@@ -937,16 +985,18 @@ def write_QE_script_w_ASE(
                 slab_defaults["mixing_beta"] = 0.3
             if effective_electron_maxstep < 150:
                 effective_electron_maxstep = 150
-        if calc_low in {"relax", "vc-relax", "ensemble"}:
+        if calc_low in {"scf", "relax", "vc-relax", "ensemble"}:
             if "nosym" not in additional_lower:
                 slab_defaults["nosym"] = True
+        if calc_low in {"relax", "vc-relax", "ensemble"} and "template" not in os.path.basename(filename).lower():
+            if "conv_thr" not in additional_lower and float(conv_thr) >= 1e-6:
+                # Publication-grade electronic SCF convergence for accurate surface energy differences
+                slab_defaults["conv_thr"] = 1e-7
         if calc_low in {"relax", "vc-relax"}:
             if "forc_conv_thr" not in additional_lower:
-                # Standard surface-catalysis force convergence threshold:
-                # 2.0e-3 Ry/bohr (~0.051 eV/A, matching VASP EDIFFG=-0.05 / ASE fmax=0.05 eV/A).
-                # Saves ~30-40% BFGS wall-clock on heavy transition-metal slabs while
-                # preserving adsorption energies to < 0.5 meV.
-                slab_defaults["forc_conv_thr"] = 2.0e-3
+                # Publication-grade surface-catalysis force convergence threshold:
+                # 1.0e-3 Ry/bohr (~0.0257 eV/A, matching VASP EDIFFG=-0.025 eV/A).
+                slab_defaults["forc_conv_thr"] = 1.0e-3
 
     qe_input_data: Dict[str, Any] = {
         'calculation': calculation,

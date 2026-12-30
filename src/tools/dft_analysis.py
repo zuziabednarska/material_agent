@@ -297,6 +297,7 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
     print(f"actual job list: {job_list}")
 
     pairs = []
+    formulas_seen = set()
     last_atom = None
     for job in job_list:
         print(f'reading {job}')
@@ -306,9 +307,16 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
             energy = float(atom.get_potential_energy())
         except Exception as exc:
             return f"Job {job} is not finished or failed ({exc})."
+        formulas_seen.add(str(atom.symbols))
         last_atom = atom
         pairs.append((vol, energy, job))
         print(f'{job} volume is {vol}, energy is {energy}')
+
+    if len(formulas_seen) > 1:
+        return (
+            f"Mixed-material EOS error: jobFileIdx={jobFileIdx} mixes different crystal species "
+            f"{sorted(formulas_seen)} (jobs={job_list}). Pass ONLY the EOS job indices belonging to ONE crystal."
+        )
 
     if len(pairs) < 3:
         return f"Need at least 3 converged EOS jobs to fit EquationOfState, got {len(pairs)}."
@@ -317,11 +325,13 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
     volume_list = [p[0] for p in pairs]
     energy_list = [p[1] for p in pairs]
 
+    formula_tag = str(last_atom.symbols)
     plt.plot(volume_list, energy_list, 'o-')
     plt.xlabel('Volume (A^3)')
     plt.ylabel('Energy (eV)')
-    plt.title('Volume vs Energy')
+    plt.title(f'Volume vs Energy ({formula_tag})')
     plt.savefig(os.path.join(WORKING_DIRECTORY, 'volume_vs_energy.png'))
+    plt.savefig(os.path.join(WORKING_DIRECTORY, f'volume_vs_energy_{formula_tag}.png'))
     plt.close()
 
     try:
@@ -413,6 +423,7 @@ def get_kspacing_ecutwfc(
     ecutwfc = []
     energy_list = []
     goodJob = []
+    conv_formulas = set()
     Natom = None
     filename_re = re.compile(r"_k_(?P<k>[0-9]+(?:\.[0-9]+)?)_ecutwfc_(?P<ecut>[0-9]+(?:\.[0-9]+)?)")
     for job in job_list:
@@ -423,6 +434,7 @@ def get_kspacing_ecutwfc(
         except Exception:
             print(f"Job {job} is not finished or failed.")
             continue
+        conv_formulas.add(str(atom.symbols))
 
         if job in job_dict and 'k' in job_dict[job] and 'ecutwfc' in job_dict[job]:
             k_val = float(job_dict[job]['k'])
@@ -441,6 +453,11 @@ def get_kspacing_ecutwfc(
         ecutwfc.append(int(ecut_val) if float(ecut_val).is_integer() else ecut_val)
         goodJob.append(job)
 
+    if len(conv_formulas) > 1:
+        return (
+            f"Mixed-material convergence error: jobFileIdx={jobFileIdx} mixes different crystal species "
+            f"{sorted(conv_formulas)} (jobs={job_list}). Pass ONLY the convergence job indices for ONE crystal."
+        )
     print(f"successfully read {len(kspacing)} kspacing and {len(ecutwfc)} ecutwfc")
 
     if not goodJob:
@@ -520,6 +537,7 @@ def get_kspacing_ecutwfc(
             'ecutwfc': ecut_val_chosen,
             'threshold_meV_per_atom': threshold_val,
             'nat': nat_val,
+            'formula': next(iter(conv_formulas), ""),
             'summary_file': 'convergence_summary.json',
         },
         overwrite=True,

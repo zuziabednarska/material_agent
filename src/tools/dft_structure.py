@@ -908,6 +908,24 @@ def write_QE_script_w_ASE(
     effective_electron_maxstep = int(electron_maxstep)
     slab_defaults: Dict[str, Any] = {}
     additional_lower = {str(k).strip().lower() for k in additional_input.keys()}
+    # Automatic spin polarization for ferromagnetic 3d elemental/bulk metals (Fe, Co, Ni)
+    # when not explicitly overridden: non-spin-polarized bcc Fe underestimates a0 by ~3.5%.
+    _ferromagnetic_elements = {"Fe", "Co", "Ni"}
+    if (
+        not is_slab
+        and present_elements
+        and all(el in _ferromagnetic_elements for el in present_elements)
+        and "nspin" not in additional_lower
+    ):
+        slab_defaults["nspin"] = 2
+        if not any(k.startswith("starting_magnetization") for k in additional_lower):
+            for sp_idx in range(1, ntyp + 1):
+                slab_defaults[f"starting_magnetization({sp_idx})"] = 0.5
+        if "mixing_beta" not in additional_lower:
+            slab_defaults["mixing_beta"] = 0.3
+        if effective_electron_maxstep < 150:
+            effective_electron_maxstep = 150
+
     if is_slab:
         if is_metallic_slab and effective_occupations.lower() == "fixed" and "occupations" not in additional_lower:
             effective_occupations = "smearing"
@@ -1266,6 +1284,11 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
     merged_jobs_k_and_ecut = dict(CANVAS.canvas.get('jobs_K_and_ecut', {}))
     merged_jobs_k_and_ecut.update(job_list_dict)
     CANVAS.write('jobs_K_and_ecut', merged_jobs_k_and_ecut, overwrite=True)
+    CANVAS.write('current_convergence_jobs', dict(job_list_dict), overwrite=True)
+    # Clear stale optimal_convergence_params from any previous material so the
+    # new crystal's convergence batch must be analyzed via get_kspacing_ecutwfc.
+    if CANVAS.canvas.get('optimal_convergence_params') is not None:
+        CANVAS.write('optimal_convergence_params', None, overwrite=True)
     return "Job list is saved scucessfully. Please tell the supervisor in your response that convergence job has generated sucessfully, please continue to submit the jobs"
 
 

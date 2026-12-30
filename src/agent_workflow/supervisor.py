@@ -214,6 +214,53 @@ def _is_script_only_task(user_input: Optional[str]) -> bool:
     )
 
 
+
+_MULTI_CRYSTAL_LINE_RE = re.compile(
+    r"(?:^|\n)\s*([A-Z][a-z]?)\s*\(\s*(bcc|fcc|hcp|sc|dia|diamond|bct|cubic)\s*\)(?:\s+([0-9]+(?:\.[0-9]+)?))?",
+    re.IGNORECASE,
+)
+
+
+def _extract_requested_lattice_systems(user_input: Optional[str]) -> List[tuple]:
+    """Extract requested ``(element, lattice, initial_a_str)`` tuples from multi-crystal prompts."""
+    if not user_input:
+        return []
+    found: List[tuple] = []
+    seen = set()
+    for m in _MULTI_CRYSTAL_LINE_RE.finditer(user_input):
+        el = m.group(1)
+        lat = m.group(2).lower()
+        if lat == "dia":
+            lat = "diamond"
+        a_val = m.group(3) or ""
+        key = (el, lat)
+        if key not in seen:
+            seen.add(key)
+            found.append((el, lat, a_val))
+    return found
+
+
+def _get_completed_lattice_elements(working_dir: Optional[str]) -> Set[str]:
+    """Return set of normalized element symbols already recorded in ``lattice_constant.json``."""
+    completed: Set[str] = set()
+    if not working_dir:
+        return completed
+    lc_path = os.path.join(working_dir, "lattice_constant.json")
+    if not os.path.isfile(lc_path):
+        return completed
+    try:
+        with open(lc_path, "r", encoding="utf-8") as fh:
+            data = json.load(fh)
+        if isinstance(data, dict):
+            for formula_key in data.keys():
+                m_el = re.match(r"^([A-Z][a-z]?)", str(formula_key).strip())
+                if m_el:
+                    completed.add(m_el.group(1))
+    except Exception:
+        pass
+    return completed
+
+
 def _has_completed_vcrelax_output(working_dir: str) -> bool:
     """Return True if ``working_dir`` contains a converged QE ``vc-relax`` ``.pwo`` output."""
     if not working_dir or not os.path.isdir(working_dir):
@@ -452,6 +499,26 @@ def _validate_supervisor_action(
                         "or a fixed-cell scf/relax value. Choose action_type='plan' to run the EOS "
                         "workflow (generate_eos_test -> HPC_Agent -> calculate_lc)."
                     )
+                req_systems = _extract_requested_lattice_systems(user_input)
+                if len(req_systems) > 1:
+                    done_els = _get_completed_lattice_elements(working_dir)
+                    missing_sys = [s for s in req_systems if s[0] not in done_els]
+                    if missing_sys:
+                        nxt = missing_sys[0]
+                        nxt_desc = f"{nxt[0]} ({nxt[1]}" + (f", initial a={nxt[2]} A)" if nxt[2] else ")")
+                        miss_preview = ", ".join(f"{e}({l})" for e, l, _ in missing_sys[:10])
+                        if len(missing_sys) > 10:
+                            miss_preview += f", ... (+{len(missing_sys) - 10} more)"
+                        raise ValueError(
+                            f"Multi-crystal completeness error: the user requested {len(req_systems)} crystal systems, "
+                            f"but 'lattice_constant.json' currently has ONLY {len(req_systems) - len(missing_sys)}/{len(req_systems)} "
+                            f"completed ({sorted(done_els)}). Missing {len(missing_sys)} crystal(s): [{miss_preview}]. "
+                            f"You MUST NOT return action_type='response' until ALL {len(req_systems)} crystals are calculated! "
+                            f"Choose action_type='plan' and start the NEXT missing crystal: {nxt_desc} "
+                            "(init_structure_data -> find_pseudopotential -> write_QE_script_w_ASE -> "
+                            "generate_convergence_test -> HPC_Agent -> get_kspacing_ecutwfc -> "
+                            "generate_eos_test -> HPC_Agent -> calculate_lc)."
+                        )
             if user_input and _OPTIMAL_CONVERGENCE_TASK_RE.search(user_input):
                 conv_csv_path = os.path.join(working_dir, "convergence_test.csv")
                 if not os.path.isfile(conv_csv_path):
@@ -664,7 +731,24 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             "Once all independent .pwi inputs for the current stage are generated, you MUST delegate to "
             "HPC_Agent to submit & monitor them before reading their outputs or finishing!]"
         )
-    conv_jobs_map = CANVAS.canvas.get("jobs_K_and_ecut") or {}
+    req_systems_live = _extract_requested_lattice_systems(state.get("input"))
+    if len(req_systems_live) > 1:
+        done_els_live = _get_completed_lattice_elements(var.my_WORKING_DIRECTORY)
+        missing_live = [s for s in req_systems_live if s[0] not in done_els_live]
+        if missing_live:
+            nxt_el, nxt_lat, nxt_a = missing_live[0]
+            nxt_str = f"{nxt_el} ({nxt_lat}" + (f", initial a={nxt_a} A)" if nxt_a else ")")
+            rem_list = ", ".join(f"{e}({l})" for e, l, _ in missing_live[:8])
+            if len(missing_live) > 8:
+                rem_list += f", ... (+{len(missing_live) - 8} more)"
+            canvas_state += (
+                f"\n[MULTI-CRYSTAL PROGRESS: {len(req_systems_live) - len(missing_live)}/{len(req_systems_live)} "
+                f"crystals completed in lattice_constant.json ({sorted(done_els_live)}). "
+                f"Remaining ({len(missing_live)}): {rem_list}. "
+                f"NEXT crystal to work on: {nxt_str}. "
+                f"Do NOT return FINISH until ALL {len(req_systems_live)}/{len(req_systems_live)} crystals are in lattice_constant.json!]"
+            )
+    conv_jobs_map = CANVAS.canvas.get("current_convergence_jobs") or CANVAS.canvas.get("jobs_K_and_ecut") or {}
     finished_jobs_list = list(CANVAS.canvas.get("finished_job_list") or [])
     if (
         isinstance(conv_jobs_map, dict)

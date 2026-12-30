@@ -101,7 +101,7 @@ class myCANVAS():
 
         return f"{self.canvas.get(key, notFoundMsg)}"
 
-    def snapshot(self, max_chars: int = 4000, max_value_chars: int = 800) -> str:
+    def snapshot(self, max_chars: int = 6000, max_value_chars: int = 1000) -> str:
         """Return a bounded, human-readable snapshot of all keys/values on the canvas.
 
         Used to give ``Supervisor`` direct read-only visibility into the shared
@@ -120,11 +120,29 @@ class myCANVAS():
         lines = []
         for key, value in self.canvas.items():
             if key == "finished_job_list" and isinstance(value, list):
-                rendered = repr({i: job for i, job in enumerate(value)})
+                total_jobs = len(value)
+                if total_jobs > 20:
+                    start_idx = total_jobs - 20
+                    tail_map = {i: value[i] for i in range(start_idx, total_jobs)}
+                    rendered = (
+                        f"[showing latest 20 of {total_jobs} finished jobs; indices 0..{start_idx - 1} omitted] "
+                        + repr(tail_map)
+                    )
+                else:
+                    rendered = repr({i: job for i, job in enumerate(value)})
+            elif key == "lattice_constants" and isinstance(value, dict):
+                compact_lc = {
+                    k: (round(v.get("lattice_constant_angstrom", 0.0), 4) if isinstance(v, dict) else v)
+                    for k, v in value.items()
+                }
+                rendered = f"({len(compact_lc)} entries) " + repr(compact_lc)
+            elif key == "jobs_K_and_ecut" and isinstance(value, dict) and len(value) > 10:
+                items = list(value.items())[-10:]
+                rendered = f"[showing latest 10 of {len(value)} entries] " + repr(dict(items))
             else:
                 rendered = repr(value)
 
-            if len(rendered) > max_value_chars:
+            if len(rendered) > max_value_chars and key not in {"lattice_constants", "finished_job_list"}:
                 rendered = (
                     rendered[:max_value_chars]
                     + f"... [truncated ({len(rendered)} chars total); use ReadFiles with canvas_keys=['{key}']]"

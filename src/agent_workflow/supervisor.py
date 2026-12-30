@@ -25,7 +25,7 @@ from src.utils.workspace import (
 )
 
 MAX_SUPERVISOR_INSPECT_ROUNDS = 3
-MAX_SUPERVISOR_SCHEMA_RETRIES = 2
+MAX_SUPERVISOR_SCHEMA_RETRIES = 4
 MAX_SUPERVISOR_INSPECTED_CHARS = 12000
 MAX_PAST_STEP_CHARS = 800
 _LAST_DISPATCHED_STEP: dict = {}
@@ -422,12 +422,12 @@ def _validate_supervisor_action(
                 existing_structs
                 and not _creating_new_element
                 and _REDUNDANT_STRUCTURE_VERIFY_RE.search(first_step_text)
-                and not re.search(r"\b(?:pseudopotential|submit|pwi|pwo|adsorbate|surface|slab|supercell|eos|molecule)\b", first_step_text, re.IGNORECASE)
+                and not re.search(r"\b(?:pseudopotential|submit|pwi|pwo|adsorbate|surface|slab|supercell|eos|molecule|convergence|template|script|input|kspacing|ecutwfc|calculate_lc|get_kspacing|relax|scf|ensemble)\b", first_step_text, re.IGNORECASE)
             ):
                 raise ValueError(
                     f"Redundant structure-verification step rejected: structure file(s) {existing_structs} "
                     "ALREADY exist in the working directory and on CANVAS. Do NOT add a step to verify/confirm/ensure "
-                    f"or re-create the structure file; use the exact existing filename ({existing_structs[0]}) and proceed directly "
+                    f"or re-create the structure file; use the existing structure filename (e.g., {existing_structs[-1]}) and proceed directly "
                     "to the next unexecuted step (e.g., find pseudopotential or generate .pwi inputs)."
                 )
     elif action_type == "response":

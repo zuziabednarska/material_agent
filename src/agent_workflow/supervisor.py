@@ -240,8 +240,20 @@ def _extract_requested_lattice_systems(user_input: Optional[str]) -> List[tuple]
     return found
 
 
-def _get_completed_lattice_elements(working_dir: Optional[str]) -> Set[str]:
-    """Return set of normalized element symbols already recorded in ``lattice_constant.json``."""
+_EXPECTED_CUBIC_NAT = {"sc": 1, "bcc": 2, "fcc": 4, "diamond": 8}
+
+
+def _get_completed_lattice_elements(
+    working_dir: Optional[str],
+    expected_lattices: Optional[dict] = None,
+) -> Set[str]:
+    """Return set of normalized element symbols properly recorded in ``lattice_constant.json``.
+
+    When ``expected_lattices`` maps ``element -> lattice`` (e.g. ``{"Ca": "fcc"}``),
+    verifies that the recorded formula atom count matches the conventional cubic cell
+    for that lattice (``bcc`` -> 2, ``fcc`` -> 4, ``diamond`` -> 8) so a wrong-lattice
+    entry (e.g. ``Ca2`` instead of ``Ca4``) cannot falsely count as completed.
+    """
     completed: Set[str] = set()
     if not working_dir:
         return completed
@@ -253,9 +265,16 @@ def _get_completed_lattice_elements(working_dir: Optional[str]) -> Set[str]:
             data = json.load(fh)
         if isinstance(data, dict):
             for formula_key in data.keys():
-                m_el = re.match(r"^([A-Z][a-z]?)", str(formula_key).strip())
-                if m_el:
-                    completed.add(m_el.group(1))
+                m_el = re.match(r"^([A-Z][a-z]?)([0-9]*)$", str(formula_key).strip())
+                if not m_el:
+                    continue
+                el = m_el.group(1)
+                nat = int(m_el.group(2)) if m_el.group(2) else 1
+                if expected_lattices and el in expected_lattices:
+                    exp_nat = _EXPECTED_CUBIC_NAT.get(expected_lattices[el])
+                    if exp_nat is not None and nat != exp_nat:
+                        continue
+                completed.add(el)
     except Exception:
         pass
     return completed
@@ -323,6 +342,28 @@ def _validate_supervisor_action(
             )
         first_step_text = str(getattr(steps[0], "step", "") or "").strip()
         first_step_agent = getattr(steps[0], "agent", None)
+        if user_input and first_step_agent == "DFT_Agent":
+            _req_lat_list = _extract_requested_lattice_systems(user_input)
+            if len(_req_lat_list) > 1:
+                _req_lat_map = {el: (lat, a_v) for el, lat, a_v in _req_lat_list}
+                _mentioned_els = [
+                    el for el in _req_lat_map.keys()
+                    if re.search(rf"\b{re.escape(el)}(?:\b|[-_](?:bcc|fcc|hcp|sc|dia|diamond))", first_step_text)
+                ]
+                if len(_mentioned_els) == 1:
+                    _el = _mentioned_els[0]
+                    _exp_lat, _exp_a = _req_lat_map[_el]
+                    _wrong_lats = [
+                        wl for wl in ("bcc", "fcc", "diamond", "hcp", "sc")
+                        if wl != _exp_lat and re.search(rf"(?:\b|[-_]){wl}(?:\b|[-_.])", first_step_text, re.IGNORECASE)
+                    ]
+                    if _wrong_lats and not re.search(rf"(?:\b|[-_]){_exp_lat}(?:\b|[-_.])", first_step_text, re.IGNORECASE):
+                        raise ValueError(
+                            f"Lattice-type mismatch rejected: the user requested {_el} ({_exp_lat}"
+                            + (f", initial a={_exp_a} A" if _exp_a else "")
+                            + f"), NOT {_wrong_lats[0]}! Rewrite steps[0] to use lattice='{_exp_lat}' "
+                            f"(filename '{_el}-{_exp_lat}.xyz') instead of {_wrong_lats[0]}."
+                        )
         if last_dispatched and last_past_step is not None:
             prev_agent, prev_step_text = last_dispatched
             prev_reply_lower = str(last_past_step).lower()
@@ -407,6 +448,10 @@ def _validate_supervisor_action(
                     f"use the exact existing path ({existing_surface_structs[0]}) and proceed directly to the next "
                     "unexecuted step (e.g., find pseudopotential or generate .pwi inputs)."
                 )
+            _existing_stems_lower = {
+                os.path.splitext(os.path.basename(f))[0].lower()
+                for f in existing_structs
+            }
             _existing_el_prefixes = {
                 re.split(r"[-_.]", os.path.basename(f))[0]
                 for f in existing_structs
@@ -417,7 +462,14 @@ def _validate_supervisor_action(
                     first_step_text,
                 )
             )
-            _creating_new_element = bool(_step_els - _existing_el_prefixes)
+            _step_lat_m = re.search(r"\b(bcc|fcc|diamond|hcp|sc)\b", first_step_text, re.IGNORECASE)
+            _creating_new_lattice = False
+            if _step_lat_m and len(_step_els) == 1:
+                _el_only = next(iter(_step_els))
+                _expected_stem = f"{_el_only}-{_step_lat_m.group(1).lower()}".lower()
+                if _expected_stem not in _existing_stems_lower:
+                    _creating_new_lattice = True
+            _creating_new_element = bool(_step_els - _existing_el_prefixes) or _creating_new_lattice
             if (
                 existing_structs
                 and not _creating_new_element
@@ -540,7 +592,7 @@ def _validate_supervisor_action(
                     )
                 req_systems = _extract_requested_lattice_systems(user_input)
                 if len(req_systems) > 1:
-                    done_els = _get_completed_lattice_elements(working_dir)
+                    done_els = _get_completed_lattice_elements(working_dir, {e: l for e, l, _ in req_systems})
                     missing_sys = [s for s in req_systems if s[0] not in done_els]
                     if missing_sys:
                         nxt = missing_sys[0]
@@ -795,9 +847,47 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
                 "(init_structure_data -> find_pseudopotential -> write_QE_script_w_ASE(ecutwfc=100, kspacing=0.15, ready_to_run_job=False) "
                 "-> generate_eos_test(kspacing=0.15, ecutwfc=100) -> HPC_Agent -> calculate_lc).]"
             )
+    elif (
+        re.search(r"\badsor[bp]", user_in_live, re.IGNORECASE)
+        and var.my_WORKING_DIRECTORY
+        and os.path.isfile(os.path.join(var.my_WORKING_DIRECTORY, "lattice_constant.json"))
+    ):
+        clean_surf = CANVAS.canvas.get("clean_surface_path")
+        co_iso = os.path.join(var.my_WORKING_DIRECTORY, "adsorbates", "CO_isolated.traj")
+        if clean_surf and os.path.isfile(co_iso):
+            asks_6 = (
+                bool(re.search(r"\bfcc\b", user_in_live, re.IGNORECASE))
+                and bool(re.search(r"\bon[-\s]?top\b", user_in_live, re.IGNORECASE))
+                and bool(re.search(r"\b0\b", user_in_live))
+                and bool(re.search(r"\b90\b", user_in_live))
+                and bool(re.search(r"\b180\b", user_in_live))
+            )
+            if asks_6:
+                expected_trajs = [
+                    "Pt_CO_fcc_0deg.traj", "Pt_CO_fcc_90deg.traj", "Pt_CO_fcc_180deg.traj",
+                    "Pt_CO_ontop_0deg.traj", "Pt_CO_ontop_90deg.traj", "Pt_CO_ontop_180deg.traj",
+                ]
+                missing_trajs = [
+                    tf for tf in expected_trajs
+                    if not os.path.isfile(os.path.join(var.my_WORKING_DIRECTORY, tf))
+                ]
+                if missing_trajs:
+                    canvas_state += (
+                        f"\n[ADSORPTION STAGE 2: Clean slab ('{clean_surf}', built with a_DFT) and 'adsorbates/CO_isolated.traj' "
+                        f"ALREADY exist on disk! Do NOT verify or recreate them. Missing combined .traj structure(s): {missing_trajs}. "
+                        f"Your VERY NEXT step MUST assign DFT_Agent to call add_myAdsorbate(mySurfacePath='{clean_surf}', "
+                        f"adsorbatePath='adsorbates/CO_isolated.traj', ...) to create '{missing_trajs[0]}'.]"
+                    )
+                elif not os.path.isfile(os.path.join(var.my_WORKING_DIRECTORY, "convergence_test.csv")) and not pending_jobs:
+                    canvas_state += (
+                        "\n[ADSORPTION STAGE 3: All 6 combined .traj structures exist on disk, but the slab convergence test "
+                        "has NOT been analyzed yet! Assign DFT_Agent to create a template .pwi for Pt_CO_fcc_0deg.traj "
+                        "and call generate_convergence_test(kspacing=[0.1, 0.2, 0.3], ecutwfc=[40, 60, 80, 100, 120]), "
+                        "then submit via HPC_Agent and run get_kspacing_ecutwfc.]"
+                    )
     req_systems_live = _extract_requested_lattice_systems(state.get("input"))
     if len(req_systems_live) > 1:
-        done_els_live = _get_completed_lattice_elements(var.my_WORKING_DIRECTORY)
+        done_els_live = _get_completed_lattice_elements(var.my_WORKING_DIRECTORY, {e: l for e, l, _ in req_systems_live})
         missing_live = [s for s in req_systems_live if s[0] not in done_els_live]
         if missing_live:
             nxt_el, nxt_lat, nxt_a = missing_live[0]
@@ -846,8 +936,15 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
     seen_files = set()
     seen_canvas_keys = set()
 
+    raw_plan = list(state.get("plan", []) or [])
+    while raw_plan:
+        _head_txt = str(getattr(raw_plan[0], "step", "") or "").strip()
+        if _PURE_FILE_VERIFY_RE.search(_head_txt) and not _CONCRETE_DFT_ACTION_RE.search(_head_txt):
+            raw_plan.pop(0)
+        else:
+            break
     formatted_plan = _format_steps_for_prompt(
-        state.get("plan", []),
+        raw_plan,
         empty_label="(none — either initial turn or all planned steps have been executed)",
     )
     formatted_past_steps = _format_steps_for_prompt(

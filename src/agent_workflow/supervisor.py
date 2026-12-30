@@ -366,9 +366,9 @@ def _validate_supervisor_action(
                 "Workers have NO file-existence verification tool. Do NOT assign steps starting with "
                 "'Verify/Check/Confirm existence of ...' or bare tool-stub names. Instead, either use "
                 "action_type='read_files' yourself to inspect existing JSON/output files, or assign "
-                "DFT_Agent a concrete calculation/creation tool directly (e.g., call calculate_formation_E "
-                "for each converged relaxation, add_myAdsorbate + write_QE_script_w_ASE for any missing "
-                "configuration, or analyze_BEEF_result)."
+                "DFT_Agent a concrete calculation/creation tool directly (e.g., call calculate_lc on "
+                "completed EOS job indices, get_kspacing_ecutwfc, generate_eos_test, init_structure_data, "
+                "calculate_formation_E, add_myAdsorbate + write_QE_script_w_ASE, or analyze_BEEF_result)."
             )
         if (
             pending_jobs
@@ -741,12 +741,25 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             rem_list = ", ".join(f"{e}({l})" for e, l, _ in missing_live[:8])
             if len(missing_live) > 8:
                 rem_list += f", ... (+{len(missing_live) - 8} more)"
+            finished_for_eos = list(CANVAS.canvas.get("finished_job_list") or [])
+            eos_ready_alert = ""
+            for m_el, m_lat, _ in missing_live:
+                el_re = re.compile(rf"^{re.escape(m_el)}(?:[_-]|$).*_(?:0\.9[0-9]*|1\.0[0-9]*|1\.1[0-9]*)\.pwi$", re.IGNORECASE)
+                eos_idxs = [i for i, jn in enumerate(finished_for_eos) if isinstance(jn, str) and el_re.search(os.path.basename(jn))]
+                if len(eos_idxs) >= 3:
+                    eos_ready_alert = (
+                        f"\n[ALERT: Completed EOS jobs for {m_el} ({m_lat}) are ALREADY in finished_job_list at indices {eos_idxs}! "
+                        f"Your VERY NEXT step MUST assign DFT_Agent to call calculate_lc(jobFileIdx={eos_idxs}) directly — "
+                        f"do NOT verify files, re-run EOS, or move to another crystal first!]"
+                    )
+                    break
             canvas_state += (
                 f"\n[MULTI-CRYSTAL PROGRESS: {len(req_systems_live) - len(missing_live)}/{len(req_systems_live)} "
                 f"crystals completed in lattice_constant.json ({sorted(done_els_live)}). "
                 f"Remaining ({len(missing_live)}): {rem_list}. "
                 f"NEXT crystal to work on: {nxt_str}. "
                 f"Do NOT return FINISH until ALL {len(req_systems_live)}/{len(req_systems_live)} crystals are in lattice_constant.json!]"
+                + eos_ready_alert
             )
     conv_jobs_map = CANVAS.canvas.get("current_convergence_jobs") or CANVAS.canvas.get("jobs_K_and_ecut") or {}
     finished_jobs_list = list(CANVAS.canvas.get("finished_job_list") or [])

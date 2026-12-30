@@ -401,6 +401,13 @@ def _validate_supervisor_action(
             _PURE_FILE_VERIFY_RE.search(first_step_text)
             and not _CONCRETE_DFT_ACTION_RE.search(first_step_text)
         ):
+            if pending_jobs:
+                raise ValueError(
+                    f"Invalid verification-only delegation to {first_step_agent}: CANVAS['ready_to_run_job_list'] "
+                    f"ALREADY has {len(pending_jobs)} unexecuted job(s) ready to run ({list(pending_jobs)[:6]}). "
+                    "Do NOT verify files with DFT_Agent — set steps[0] to agent='HPC_Agent' to submit and monitor "
+                    "all pending jobs in ready_to_run_job_list NOW!"
+                )
             raise ValueError(
                 f"Invalid verification-only delegation to {first_step_agent}: '<Working Directory Files>' "
                 "and '<CANVAS State>' ALREADY list every file on disk and every finished job. "
@@ -816,12 +823,6 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
     canvas_state = CANVAS.snapshot()
     raw_pending_jobs = list(CANVAS.canvas.get("ready_to_run_job_list") or [])
     pending_jobs = [] if _is_script_only_task(state.get("input")) else raw_pending_jobs
-    if pending_jobs:
-        canvas_state += (
-            f"\n[ALERT: ready_to_run_job_list has {len(pending_jobs)} UNEXECUTED job(s): {pending_jobs}. "
-            "Once all independent .pwi inputs for the current stage are generated, you MUST delegate to "
-            "HPC_Agent to submit & monitor them before reading their outputs or finishing!]"
-        )
     user_in_live = state.get("input") or ""
     if (
         re.search(r"\badsor[bp]", user_in_live, re.IGNORECASE)
@@ -930,6 +931,12 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             "been determined yet! Your next step MUST delegate to DFT_Agent to call "
             f"get_kspacing_ecutwfc(jobFileIdx={conv_indices}, threshold=1.0) BEFORE generating "
             "any production relaxation or EOS inputs.]"
+        )
+    if pending_jobs:
+        canvas_state += (
+            f"\n[ALERT: ready_to_run_job_list has {len(pending_jobs)} UNEXECUTED job(s): {pending_jobs}. "
+            "Once all independent .pwi inputs for the current stage are generated, you MUST delegate to "
+            "HPC_Agent to submit & monitor them before reading their outputs, generating more files, or finishing!]"
         )
     working_dir_files = list_working_dir_files(var.my_WORKING_DIRECTORY)
     inspected_sections: List[str] = []

@@ -1371,6 +1371,7 @@ def generate_eos_test(
         return f"Invalid Quantum ESPRESSO template '{input_file_name}': ASE failed to parse it ({exc}). Please inspect CANVAS and use an existing .pwi template file."
 
     CANVAS.canvas['jobs_K_and_ecut'] = {}
+    CANVAS.canvas['current_convergence_jobs'] = {}
     prefix = os.path.splitext(input_file_name)[0]
 
     with open(input_file, 'r') as f:
@@ -1428,10 +1429,23 @@ def generate_eos_test(
         with open(new_file, 'w') as f:
             f.writelines(lines)
 
-    job_list = list(set(job_list))
+    new_eos_set = set(job_list)
+    # Deduplicate stale unexecuted EOS files of the same element so repeated
+    # generate_eos_test calls never bloat ready_to_run_job_list with 15+ duplicates.
+    el_prefix_m = re.match(r"^([A-Z][a-z]?)(?:[_-]|$)", os.path.basename(input_file_name))
+    same_el_eos_re = (
+        re.compile(rf"^{re.escape(el_prefix_m.group(1))}(?:[_-]|$).*_(?:0\.[0-9]+|1\.[0-9]+)\.pwi$", re.IGNORECASE)
+        if el_prefix_m
+        else None
+    )
+    template_base = os.path.basename(input_file_name)
+    old_job_list = [
+        j for j in (CANVAS.canvas.get('ready_to_run_job_list', []) or [])
+        if j != template_base
+        and not (same_el_eos_re and same_el_eos_re.search(os.path.basename(str(j))))
+    ]
+    job_list = sorted(set(old_job_list) | new_eos_set)
     print(job_list)
-    old_job_list = CANVAS.canvas.get('ready_to_run_job_list', []).copy()
-    job_list = list(set(old_job_list + job_list))
     CANVAS.write('ready_to_run_job_list', job_list, overwrite=True)
 
     return f"Job list is saved scucessfully, continue to submit the jobs. Files of interest are {job_list}"

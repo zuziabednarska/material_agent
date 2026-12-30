@@ -797,11 +797,46 @@ def submit_and_monitor_job(
         and os.path.isfile(os.path.join(WORKING_DIRECTORY, f))
     ]
     if missing_from_db:
-        return (
-            f"Incomplete resource suggestions: {len(missing_from_db)} pending job(s) in "
-            f"CANVAS['ready_to_run_job_list'] are missing from resource_suggestions.db: "
-            f"{missing_from_db}. Please call add_resource_suggestion for every missing file "
-            f"before calling submit_and_monitor_job so the complete batch runs together."
+        # Auto-register sensible defaults for any pending jobs missing from resource_suggestions.db
+        # (prevents HPC_Agent fatigue/deadlock on large batches while keeping the complete batch together).
+        sample_entry = next(iter(resource_dict.values()), {}) if resource_dict else {}
+        is_gpu_cluster = int(hpc_cfg.get("gpus_per_job") or 0) > 0
+        fallback_partition = str(sample_entry.get("partition") or hpc_cfg.get("partition") or "gpu")
+        fallback_nnodes = int(sample_entry.get("nnodes") or 1)
+        fallback_ntasks = int(sample_entry.get("ntasks") or (1 if is_gpu_cluster else 4))
+        fallback_runtime = int(sample_entry.get("runtime") or 60)
+        with _RESOURCE_DB_LOCK:
+            conn2 = sqlite3.connect(db_file, timeout=30.0)
+            try:
+                cur2 = conn2.cursor()
+                for m_file in missing_from_db:
+                    m_script = f"slurm_{m_file}.sh"
+                    m_out = f"{m_file}.pwo"
+                    cur2.execute(
+                        """
+                        INSERT OR REPLACE INTO resources
+                        (filename, partition, nnodes, ntasks, runtime, submissionScript, outputFilename)
+                        VALUES (?, ?, ?, ?, ?, ?, ?)
+                        """,
+                        (m_file, fallback_partition, fallback_nnodes, fallback_ntasks, fallback_runtime, m_script, m_out),
+                    )
+                    resource_dict[m_file] = {
+                        "partition": fallback_partition,
+                        "nnodes": fallback_nnodes,
+                        "ntasks": fallback_ntasks,
+                        "runtime": fallback_runtime,
+                        "submissionScript": m_script,
+                        "outputFilename": m_out,
+                    }
+                    if m_file not in job_list:
+                        job_list.append(m_file)
+                conn2.commit()
+            finally:
+                conn2.close()
+        print(
+            f"[HPC Auto-Fill] Auto-registered {len(missing_from_db)} pending job(s) in "
+            f"resource_suggestions.db (partition={fallback_partition}, nnodes={fallback_nnodes}, "
+            f"ntasks={fallback_ntasks}, runtime={fallback_runtime} min): {missing_from_db}"
         )
 
     CANVAS.write("ready_to_run_job_list", job_list.copy(), overwrite=True)

@@ -321,7 +321,15 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
     if len(pairs) < 3:
         return f"Need at least 3 converged EOS jobs to fit EquationOfState, got {len(pairs)}."
 
-    pairs.sort(key=lambda item: item[0])
+    # Deduplicate near-identical volumes (e.g. if scale=1.0 appeared twice) so EOS fit never hits a singular matrix
+    dedup_by_vol = {}
+    for vol, energy, job in pairs:
+        vkey = round(vol, 4)
+        if vkey not in dedup_by_vol or energy < dedup_by_vol[vkey][1]:
+            dedup_by_vol[vkey] = (vol, energy, job)
+    pairs = sorted(dedup_by_vol.values(), key=lambda item: item[0])
+    if len(pairs) < 3:
+        return f"Need at least 3 distinct-volume converged EOS jobs to fit EquationOfState, got {len(pairs)}."
     volume_list = [p[0] for p in pairs]
     energy_list = [p[1] for p in pairs]
 
@@ -340,6 +348,11 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
     except Exception as exc:
         return f"EquationOfState fit failed ({exc}) for volumes={volume_list}, energies={energy_list}."
 
+    if not (np.isfinite(v0) and np.isfinite(e0) and np.isfinite(B) and float(v0) > 0 and float(B) > 0):
+        return (
+            f"Unphysical EquationOfState fit (v0={v0}, B={B}): check that EOS energies form a convex parabola "
+            f"around the equilibrium volume (volumes={volume_list}, energies={energy_list})."
+        )
     lc = float(v0) ** (1.0 / 3.0)
     # ASE EquationOfState returns B in eV/A^3; 1 eV/A^3 = 160.2176634 GPa
     B_gpa = float(B) * 160.2176634

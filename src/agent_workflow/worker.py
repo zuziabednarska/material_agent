@@ -41,23 +41,33 @@ _DFT_CREATE_TRAJ_STEP_RE = re.compile(r"\b(?:add_myadsorbate|generate_myadsorbat
 
 def _scan_artifact_files(working_dir: str) -> tuple[Set[str], Set[str]]:
     """Return ``(relative_paths_lower, basenames_lower)`` for all non-empty artifact files."""
+    rel_paths, basenames, _ = _scan_artifact_files_with_mtimes(working_dir)
+    return rel_paths, basenames
+
+
+def _scan_artifact_files_with_mtimes(working_dir: str) -> tuple[Set[str], Set[str], dict]:
+    """Return ``(relative_paths_lower, basenames_lower, {basename_lower: mtime_ns})``."""
     rel_paths: Set[str] = set()
     basenames: Set[str] = set()
+    mtimes: dict = {}
     if not working_dir or not os.path.isdir(working_dir):
-        return rel_paths, basenames
+        return rel_paths, basenames, mtimes
     for root, dirs, files in os.walk(working_dir):
         dirs[:] = [d for d in dirs if not d.startswith(".") and d != "out"]
         for fn in files:
             fpath = os.path.join(root, fn)
             try:
-                if os.path.getsize(fpath) <= 0:
+                st = os.stat(fpath)
+                if st.st_size <= 0:
                     continue
             except OSError:
                 continue
             rel = os.path.relpath(fpath, working_dir).replace("\\", "/").lower()
             rel_paths.add(rel)
-            basenames.add(fn.lower())
-    return rel_paths, basenames
+            b_low = fn.lower()
+            basenames.add(b_low)
+            mtimes[b_low] = max(mtimes.get(b_low, 0), getattr(st, "st_mtime_ns", int(st.st_mtime * 1e9)))
+    return rel_paths, basenames, mtimes
 
 
 class SingleToolNode(ToolNode):
@@ -235,7 +245,7 @@ STRICT SCOPE RULE:
             f.write(task_formatted)
             f.write("\n")
 
-    pre_rel_files, pre_base_files = _scan_artifact_files(var.my_WORKING_DIRECTORY or "")
+    pre_rel_files, pre_base_files, pre_mtimes = _scan_artifact_files_with_mtimes(var.my_WORKING_DIRECTORY or "")
     pre_ready_jobs = list(CANVAS.canvas.get("ready_to_run_job_list") or [])
 
     agent_response = None
@@ -312,7 +322,7 @@ STRICT SCOPE RULE:
                 "Do NOT treat these jobs as completed — re-assign HPC_Agent to submit and monitor them!]"
             )
     elif name == "DFT_Agent" and "job failed:" not in final_worker_text.lower() and "cannot complete" not in final_worker_text.lower():
-        post_rel_files, post_base_files = _scan_artifact_files(var.my_WORKING_DIRECTORY or "")
+        post_rel_files, post_base_files, post_mtimes = _scan_artifact_files_with_mtimes(var.my_WORKING_DIRECTORY or "")
         claimed_files = _DFT_CLAIMED_FILE_RE.findall(final_worker_text)
         missing_claimed = []
         for cf in claimed_files:
@@ -364,12 +374,19 @@ STRICT SCOPE RULE:
                     f"Assigned step requested creating {missing_targets}, but those file(s) STILL DO NOT EXIST on disk! "
                     "Do NOT treat this step as completed — call add_myAdsorbate / write_QE_script_w_ASE to create them."
                 )
+        updated_files = {
+            fn for fn, mt in post_mtimes.items()
+            if mt > pre_mtimes.get(fn, 0)
+        }
+        cur_ready_jobs = list(CANVAS.canvas.get("ready_to_run_job_list") or [])
         if (
             not missing_claimed
             and _DFT_CREATE_PWI_STEP_RE.search(step_str)
             and "template" not in step_str.lower()
             and not any(f.endswith((".pwi", ".traj", ".xyz")) for f in new_files)
-            and list(CANVAS.canvas.get("ready_to_run_job_list") or []) == pre_ready_jobs
+            and not any(f.endswith((".pwi", ".traj", ".xyz")) for f in updated_files)
+            and cur_ready_jobs == pre_ready_jobs
+            and not cur_ready_jobs
         ):
             warnings_list.append(
                 "Step asked to generate .pwi input file(s), but NO new .pwi file was created on disk and ready_to_run_job_list did not change."

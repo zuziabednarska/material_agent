@@ -44,8 +44,14 @@ def get_convergence_suggestions(
             finalSuggestion += f"Suggestion based on {myfile}:\n"
             print(f"Suggestion based on {myfile}:\n")
 
-            with open(os.path.join(WORKING_DIRECTORY, myfile), "r") as file:
+            with open(os.path.join(WORKING_DIRECTORY, myfile), "r", encoding="utf-8", errors="replace") as file:
                 content = file.read()
+            if len(content) > 12000:
+                content = (
+                    content[:4000]
+                    + f"\n... [middle truncated ({len(content) - 12000} chars omitted)] ...\n"
+                    + content[-8000:]
+                )
 
             task_formatted = f"{content}\n I have a question about the DFT calculation related to the file above: {question}. Please think about what could be the reason, and give me suggestions to address it. Never give suggestion to lower the accuracy of the calculation, such as loosen the convergence threshold."
 

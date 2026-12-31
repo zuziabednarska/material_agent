@@ -754,8 +754,23 @@ def write_QE_script_w_ASE(
             "Please pass the filename or path of a .xyz, .traj, or converged .pwi file (e.g., 'Li-bcc.xyz')."
         )
 
+    _orig_pwi_input = resolved_path if resolved_path.endswith('.pwi') else None
     if resolved_path.endswith('.pwi'):
-        resolved_path += '.pwo'
+        _cand_pwo = resolved_path + '.pwo'
+        _pwo_converged = False
+        if os.path.isfile(_cand_pwo):
+            try:
+                _pwo_txt = open(_cand_pwo, "r", encoding="utf-8", errors="ignore").read()
+                _pwo_converged = ("JOB DONE." in _pwo_txt and "convergence NOT achieved" not in _pwo_txt)
+            except OSError:
+                _pwo_converged = False
+        if str(calculation).strip().lower() == "ensemble" or _pwo_converged:
+            resolved_path = _cand_pwo
+        elif os.path.isfile(_orig_pwi_input):
+            # Fallback to reading geometry directly from the .pwi input when debugging an unconverged job
+            resolved_path = _orig_pwi_input
+        else:
+            resolved_path = _cand_pwo
 
     if not os.path.isfile(resolved_path):
         avail = []
@@ -774,7 +789,7 @@ def write_QE_script_w_ASE(
         )
 
     try:
-        atoms = read(resolved_path)
+        atoms = read(resolved_path, format='espresso-in') if resolved_path.endswith('.pwi') else read(resolved_path)
     except Exception as exc:
         if tmpinputAtomsDir.endswith('.pwi'):
             return f"Job {tmpinputAtomsDir} failed or did not converge ({exc}). Please only use converged jobs."
@@ -799,7 +814,7 @@ def write_QE_script_w_ASE(
     # as an isolated adsorbate or as a slab+adsorbate system (e.g., forgetting add_myAdsorbate).
     fname_lower = os.path.basename(filename).lower()
     extra_elements = [el for el in listofElements if el not in present_elements]
-    looks_like_slab = bool(re.search(r"(?:slab|surface|substrate)", fname_lower))
+    looks_like_slab = bool(re.search(r"(?:slab|surface|substrate|pt111|pt_111|_pt\b|\bpt_|fcc|ontop|on_top|bridge|hcp)", fname_lower))
     looks_like_adsorbate = bool(re.search(r"(?:adsorb|with_|_co\b|\bco_|mol|gas|isolated)", fname_lower))
     if looks_like_adsorbate and not looks_like_slab and nat >= 8:
         avail_structs = []

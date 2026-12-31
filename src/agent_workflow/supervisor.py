@@ -204,6 +204,34 @@ _CONCRETE_DFT_ACTION_RE = re.compile(
 )
 
 
+
+_CONVERGENCE_DEBUG_TASK_RE = re.compile(
+    r"(?:did\s+not\s+converge|not\s+converg\w*|convergence\s+(?:issue|problem|failure|error)|resolve\s+(?:the\s+)?convergence)",
+    re.IGNORECASE,
+)
+
+
+def _is_convergence_debug_task(user_input: Optional[str]) -> bool:
+    """Return True when the user asks to diagnose and fix an existing non-converging QE job."""
+    return bool(user_input and _CONVERGENCE_DEBUG_TASK_RE.search(user_input))
+
+
+def _has_converged_pwo_in_dir(working_dir: Optional[str]) -> bool:
+    """Return True when at least one .pwo file in working_dir has JOB DONE + converged SCF."""
+    if not working_dir or not os.path.isdir(working_dir):
+        return False
+    for fn in os.listdir(working_dir):
+        if not fn.lower().endswith(".pwo"):
+            continue
+        try:
+            txt = open(os.path.join(working_dir, fn), "r", encoding="utf-8", errors="ignore").read()
+        except OSError:
+            continue
+        if "JOB DONE." in txt and "convergence has been achieved" in txt and "convergence NOT achieved" not in txt:
+            return True
+    return False
+
+
 def _is_script_only_task(user_input: Optional[str]) -> bool:
     """Return True when the user asked only to generate an input script without running HPC jobs."""
     if not user_input:
@@ -501,7 +529,16 @@ def _validate_supervisor_action(
                 "to submit and monitor them first."
             )
         if working_dir and os.path.isdir(working_dir):
-            if user_input and re.search(r"\badsor[bp]", user_input, re.IGNORECASE):
+            if user_input and _is_convergence_debug_task(user_input):
+                if not _has_converged_pwo_in_dir(working_dir):
+                    raise ValueError(
+                        "Convergence-debug grounding error: no converged .pwo output (JOB DONE. + "
+                        "convergence has been achieved) exists in the working directory yet! "
+                        "You MUST diagnose the failure (read_files / get_convergence_suggestions), "
+                        "rewrite a fixed .pwi via DFT_Agent (write_QE_script_w_ASE with ready_to_run_job=True), "
+                        "and run it to verified SCF convergence via HPC_Agent before returning action_type='response'."
+                    )
+            if user_input and not _is_convergence_debug_task(user_input) and re.search(r"\badsor[bp]", user_input, re.IGNORECASE):
                 has_ads_json = (
                     os.path.isfile(os.path.join(working_dir, "adsorption_energy.json"))
                     or os.path.isfile(os.path.join(working_dir, "adsorption_energies.json"))
@@ -628,7 +665,7 @@ def _validate_supervisor_action(
                         ".pwo files. Choose action_type='plan' and assign DFT_Agent to run "
                         "get_kspacing_ecutwfc on all finished convergence job indices first."
                     )
-            if user_input and _ADSORPTION_ENERGY_TASK_RE.search(user_input):
+            if user_input and not _is_convergence_debug_task(user_input) and _ADSORPTION_ENERGY_TASK_RE.search(user_input):
                 ads_json_path = os.path.join(working_dir, "adsorption_energy.json")
                 if not os.path.isfile(ads_json_path):
                     raise ValueError(
@@ -825,7 +862,8 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
     pending_jobs = [] if _is_script_only_task(state.get("input")) else raw_pending_jobs
     user_in_live = state.get("input") or ""
     if (
-        re.search(r"\badsor[bp]", user_in_live, re.IGNORECASE)
+        not _is_convergence_debug_task(user_in_live)
+        and re.search(r"\badsor[bp]", user_in_live, re.IGNORECASE)
         and var.my_WORKING_DIRECTORY
         and not os.path.isfile(os.path.join(var.my_WORKING_DIRECTORY, "lattice_constant.json"))
     ):
@@ -849,7 +887,8 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
                 "-> generate_eos_test(kspacing=0.15, ecutwfc=100) -> HPC_Agent -> calculate_lc).]"
             )
     elif (
-        re.search(r"\badsor[bp]", user_in_live, re.IGNORECASE)
+        not _is_convergence_debug_task(user_in_live)
+        and re.search(r"\badsor[bp]", user_in_live, re.IGNORECASE)
         and var.my_WORKING_DIRECTORY
         and os.path.isfile(os.path.join(var.my_WORKING_DIRECTORY, "lattice_constant.json"))
     ):

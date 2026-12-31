@@ -190,6 +190,14 @@ def parse_args(argv: Optional[Sequence[str]] = None) -> argparse.Namespace:
         default=None,
         help="YAML config filename inside ./config or path to a YAML file.",
     )
+    parser.add_argument(
+        "-w",
+        "--working-dir",
+        dest="working_dir",
+        metavar="DIR",
+        default=None,
+        help="Optional existing working directory to reuse (e.g., for debugging an existing failed QE job).",
+    )
     return parser.parse_args(argv)
 
 
@@ -263,13 +271,21 @@ if __name__ == "__main__":
     model_name = config.get("LLM_MODEL")
     print(f"Selected task: {task_name} (source={prompt_source}, provider={provider}, model={model_name})")
 
-    runs_base_dir = config.get("RUNS_DIR") or config.get("WORKING_DIR") or "./runs"
-    WORKING_DIRECTORY = create_run_directory(
-        base_dir=runs_base_dir,
-        task_name=task_name,
-        model_name=model_name,
-        run_name=config.get("RUN_NAME"),
-    )
+    if getattr(args, "working_dir", None):
+        WORKING_DIRECTORY = os.path.abspath(os.path.expanduser(args.working_dir))
+        os.makedirs(WORKING_DIRECTORY, exist_ok=True)
+        status_file = os.path.join(WORKING_DIRECTORY, "status.txt")
+        if not os.path.isfile(status_file):
+            with open(status_file, "w", encoding="utf-8") as sf:
+                sf.write("run")
+    else:
+        runs_base_dir = config.get("RUNS_DIR") or config.get("WORKING_DIR") or "./runs"
+        WORKING_DIRECTORY = create_run_directory(
+            base_dir=runs_base_dir,
+            task_name=task_name,
+            model_name=model_name,
+            run_name=config.get("RUN_NAME"),
+        )
     var.my_WORKING_DIRECTORY = WORKING_DIRECTORY
     var.OTHER_GLOBAL_VARIABLES["WORKING_DIR"] = WORKING_DIRECTORY
 

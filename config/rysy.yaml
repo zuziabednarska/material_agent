@@ -7,8 +7,8 @@
 #
 # Copy to gitignored `config/rysy.local.yaml` and fill in your private `HPC_ACCOUNT`
 # (or export `HPC_ACCOUNT` / let SLURM supply `$SLURM_JOB_ACCOUNT`), then submit via:
-#   sbatch slurm_rysy.sl
-#   sbatch slurm_rysy.sl --task userMessage_1
+#   sbatch slurm_rysy.sl "please generate a single input script for Li BCC structure with kspacing 0.1 and ecutwfc 40"
+#   sbatch slurm_rysy.sl -p "<your task prompt>"
 #
 # Note: `LLM_BASE_URL` is injected dynamically by `slurm_rysy.sl` via the
 # `LLM_BASE_URL` / `OPENAI_BASE_URL` environment variable (`http://127.0.0.1:${PORT}/v1`).
@@ -23,9 +23,6 @@ LLM_MAX_RETRIES: 2
 LLM_REASONING_EFFORT: ''
 LLM_TIMEOUT: 180
 LLM_MAX_TOKENS: 2048
-
-# Default dry-run task without HPC/QE (`testMessage`)
-TASK_NAME: 'testMessage'
 
 # Pseudopotential directory (SSSP PBE Efficiency v1.3.0)
 PSEUDO_DIR: './pseudos'

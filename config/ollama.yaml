@@ -8,9 +8,9 @@
 #   ollama create <model-16k> -f /tmp/Modelfile.dreams
 #
 # Run with:
-#   python invoke.py --config ollama.yaml
+#   python invoke.py --config ollama.yaml "<your task prompt>"
 # or:
-#   DREAMS_CONFIG=ollama.yaml python invoke.py
+#   DREAMS_CONFIG=ollama.yaml python invoke.py "<your task prompt>"
 #
 # All agents (Supervisor, DFT_Agent, HPC_Agent, Convergence_Helper) share LLM_MODEL.
 LLM_PROVIDER: 'ollama'
@@ -26,9 +26,6 @@ LLM_REASONING_EFFORT: 'low'
 LLM_TIMEOUT: 120
 # Hard per-response token cap to prevent runaway repetition loops over HTTP/tunnels
 LLM_MAX_TOKENS: 2048
-
-# Prompt/task selector ('testMessage' runs the standard dry run without HPC/QE)
-TASK_NAME: 'testMessage'
 
 # Pseudopotential directory (SSSP PBE Efficiency v1.3.0 auto-downloaded on first run if empty)
 PSEUDO_DIR: './pseudos'

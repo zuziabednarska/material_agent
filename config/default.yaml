@@ -7,9 +7,6 @@ LLM_BASE_URL: 'https://api.groq.com/openai/v1'
 LLM_API_KEY: ''
 LLM_TEMPERATURE: 0.0
 
-# Prompt/task selector (see TASKS mapping in invoke.py; 'testMessage' runs a dry run without HPC/QE)
-TASK_NAME: 'testMessage'
-
 # Pseudopotential directory (SSSP PBE Efficiency v1.3.0 is auto-downloaded on first run if empty)
 # On offline HPC nodes with a shared cluster library, override PSEUDO_DIR in config/local.yaml
 # and set AUTO_DOWNLOAD_PSEUDOS: false.

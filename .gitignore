@@ -34,4 +34,5 @@ pseudos/*
 # Local generated plots, benchmark prompts, and personal notes (kept outside Git)
 figures/
 tests.txt
+tests2.txt
 notatki/

@@ -67,7 +67,7 @@ def get_convergence_suggestions(
             task_formatted = f"{content}\n I have a question about the DFT calculation related to the file above: {question}. Please think about what could be the reason, and give me suggestions to address it. Never give suggestion to lower the accuracy of the calculation, such as loosen the convergence threshold."
 
             system_msg = """
-You are a DFT expert who's good at giving concise suggestions on how to resolve issues in DFT calculations. Do not modify nosym and pesudopotentials. Never make any adjustment to make the calculation less accurate.
+You are a DFT expert who's good at giving concise suggestions on how to resolve issues in DFT calculations. Do not modify nosym and pseudopotentials. Never make any adjustment to make the calculation less accurate.
 Please use the format: parameterX: suggestionX, reasonX; parameterY: suggestionY, reasonY; ...
 """
 
@@ -235,7 +235,12 @@ def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation fil
         # Multi-species slab (alloy or oxide) with possible supercell scaling
         remaining = sys_counts - ads_counts
         ratios = [remaining[el] / cnt for el, cnt in slab_counts.items() if cnt > 0]
-        if not ratios or any(r <= 0 for r in ratios) or (max(ratios) - min(ratios) > 1e-6):
+        if (
+            set(remaining.keys()) != set(slab_counts.keys())
+            or not ratios
+            or any(r <= 0 for r in ratios)
+            or (max(ratios) - min(ratios) > 1e-6)
+        ):
             return (
                 f"Stoichiometry mismatch in calculate_formation_E: system ({dict(sys_counts)}) "
                 f"is not a consistent multiple of slab ({dict(slab_counts)}) + adsorbate ({dict(ads_counts)})."
@@ -693,8 +698,12 @@ def analyze_BEEF_result(
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY or os.getcwd()
     raw_paths = [slabFilePath, adsorbateFilePath, ontopFilePath, fccFilePath]
     labels = ["slab", "adsorbate", "ontop", "fcc"]
+    from collections import Counter
+
     resolved_paths = []
     ref_energies = []
+    ref_atoms = []
+    cutoffs_by_label = {}
 
     for label, raw in zip(labels, raw_paths):
         resolved = _resolve_beef_pwo_path(raw, WORKING_DIRECTORY)
@@ -704,11 +713,58 @@ def analyze_BEEF_result(
                 f"Please pass the exact ensemble .pwi or .pwi.pwo filename from CANVAS['finished_job_list']."
             )
         try:
+            with open(resolved, "r", encoding="utf-8", errors="replace") as _pwo_f:
+                cutoffs_by_label[label] = _extract_pwo_cutoffs(_pwo_f.read())
+        except OSError:
+            cutoffs_by_label[label] = (None, None)
+        try:
             atoms_ref = read(resolved)
             ref_energies.append(float(atoms_ref.get_potential_energy()))
+            ref_atoms.append(atoms_ref)
         except Exception as exc:
             return f"{raw} ({resolved}) did not finish successfully ({exc})."
         resolved_paths.append(resolved)
+
+    # Verify identical kinetic-energy and charge-density cutoffs across all 4 BEEF ensemble outputs
+    wfc_vals = [v[0] for v in cutoffs_by_label.values() if v[0] is not None]
+    rho_vals = [v[1] for v in cutoffs_by_label.values() if v[1] is not None]
+    if (wfc_vals and (max(wfc_vals) - min(wfc_vals) > 0.5)) or (
+        rho_vals and (max(rho_vals) - min(rho_vals) > 1.0)
+    ):
+        details = ", ".join(
+            f"{lbl}: ecutwfc={cutoffs_by_label[lbl][0]} Ry, ecutrho={cutoffs_by_label[lbl][1]} Ry"
+            for lbl in labels
+        )
+        return (
+            f"Cutoff mismatch detected in analyze_BEEF_result ({details}). "
+            "All four BEEF-vdW ensemble calculations (slab, adsorbate, ontop, fcc) MUST use identical "
+            "ecutwfc and ecutrho for valid energy cancellation."
+        )
+
+    # Verify stoichiometry / supercell slab scaling for both ontop and fcc systems
+    slab_counts = Counter(ref_atoms[0].get_chemical_symbols())
+    ads_counts = Counter(ref_atoms[1].get_chemical_symbols())
+    slab_scales = {}
+    for idx_sys, lbl_sys in ((2, "ontop"), (3, "fcc")):
+        sys_counts = Counter(ref_atoms[idx_sys].get_chemical_symbols())
+        if sys_counts == (slab_counts + ads_counts):
+            slab_scales[lbl_sys] = 1.0
+        else:
+            rem = sys_counts - ads_counts
+            ratios = [rem[el] / cnt for el, cnt in slab_counts.items() if cnt > 0]
+            if (
+                set(rem.keys()) != set(slab_counts.keys())
+                or not ratios
+                or any(r <= 0 for r in ratios)
+                or (max(ratios) - min(ratios) > 1e-6)
+                or abs(ratios[0] - round(ratios[0])) > 1e-6
+            ):
+                return (
+                    f"Stoichiometry mismatch in analyze_BEEF_result for '{lbl_sys}': "
+                    f"system ({dict(sys_counts)}) is not a consistent multiple of "
+                    f"slab ({dict(slab_counts)}) + adsorbate ({dict(ads_counts)})."
+                )
+            slab_scales[lbl_sys] = float(ratios[0])
 
     slab_e = read_BEEF_output(resolved_paths[0])
     if isinstance(slab_e, str):
@@ -729,12 +785,12 @@ def analyze_BEEF_result(
     ontop_e = np.asarray(ontop_e[:n_ens], dtype=float)
     fcc_e = np.asarray(fcc_e[:n_ens], dtype=float)
 
-    ontop_formation = ontop_e - slab_e - adsorbate_e
-    fcc_formation = fcc_e - slab_e - adsorbate_e
+    ontop_formation = ontop_e - slab_e * slab_scales["ontop"] - adsorbate_e
+    fcc_formation = fcc_e - slab_e * slab_scales["fcc"] - adsorbate_e
     formation_energy_diff = ontop_formation - fcc_formation  # >0 => fcc more stable than ontop
 
-    ref_ontop_ads = ref_energies[2] - ref_energies[0] - ref_energies[1]
-    ref_fcc_ads = ref_energies[3] - ref_energies[0] - ref_energies[1]
+    ref_ontop_ads = ref_energies[2] - ref_energies[0] * slab_scales["ontop"] - ref_energies[1]
+    ref_fcc_ads = ref_energies[3] - ref_energies[0] * slab_scales["fcc"] - ref_energies[1]
     ref_diff = ref_ontop_ads - ref_fcc_ads
 
     csv_path = os.path.join(WORKING_DIRECTORY, "energies.csv")
@@ -860,9 +916,8 @@ def read_energy_from_output(jobFileIdx: Annotated[List[int], "indexs of files in
                             ) -> str:
     '''Read the total energy from the output file in job list and return it in a string'''
 
-    assert isinstance(jobFileIdx, list), "jobFileIdx should be a list"
-    for i in jobFileIdx:
-        assert isinstance(i, int), "jobFileIdx should be a list of index of files of interest"
+    if not isinstance(jobFileIdx, list) or not jobFileIdx or not all(isinstance(i, int) for i in jobFileIdx):
+        return "Invalid jobFileIdx: must be a non-empty list of integer indices into finished_job_list."
 
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
     full_job_list = CANVAS.canvas.get('finished_job_list', []).copy()

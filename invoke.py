@@ -13,7 +13,8 @@ Execution flow:
     4. Creates a fresh, unique timestamped run folder inside ``RUNS_DIR``
        (or legacy ``WORKING_DIR``) without deleting previous experiments
        (or reuses ``--working-dir`` when provided, preloading any existing
-       ``lattice_constant.json`` for clean multi-crystal resume without
+       ``lattice_constant.json`` and converged ``*.pwi.pwo`` jobs into
+       ``CANVAS['finished_job_list']`` for clean resume and follow-up runs without
        carrying over stale ``canvas.pickle`` queues), and initializes
        ``resource_suggestions.db``, ``run_metadata.json``, ``CANVAS``, and
        token usage counters inside that folder.
@@ -32,6 +33,7 @@ CLI examples:
 import argparse
 import json
 import os
+import re
 import sys
 import time
 from typing import Optional, Sequence, Tuple
@@ -191,6 +193,61 @@ if __name__ == "__main__":
                     print(f"[Resume] Preloaded {len(_lc_data)} completed crystal(s) from lattice_constant.json")
             except Exception as _exc:
                 print(f"[Resume] Warning: could not preload lattice_constant.json: {_exc}")
+
+        # Preload already-converged .pwi.pwo outputs into CANVAS['finished_job_list'] so
+        # follow-up prompts (e.g. userMessage_2 -> get_kspacing_ecutwfc, userMessage_3 -> calculate_lc)
+        # work seamlessly with --working-dir while excluding unconverged/failed jobs (e.g. userMessage_11).
+        try:
+            from src.tools.hpc import _verify_qe_job_output
+            from src.agent_workflow.supervisor import (
+                _extract_requested_lattice_systems,
+                _is_convergence_debug_task,
+            )
+
+            _preloaded_finished = []
+            for _fname in sorted(os.listdir(WORKING_DIRECTORY)):
+                if not _fname.endswith(".pwi.pwo"):
+                    continue
+                _pwi_name = _fname[:-4]
+                _pwo_path = os.path.join(WORKING_DIRECTORY, _fname)
+                _pwi_path = os.path.join(WORKING_DIRECTORY, _pwi_name)
+                if not os.path.isfile(_pwi_path):
+                    continue
+                _ok, _, _ = _verify_qe_job_output(_pwo_path, _pwi_path)
+                if _ok:
+                    _preloaded_finished.append(_pwi_name)
+            if _preloaded_finished:
+                CANVAS.write("finished_job_list", _preloaded_finished, overwrite=True)
+                print(
+                    f"[Resume] Preloaded {len(_preloaded_finished)} converged job(s) "
+                    f"into CANVAS['finished_job_list']"
+                )
+                # Also restore jobs_K_and_ecut for single-material follow-up convergence analysis
+                # (only if convergence_test.csv has not been written yet and not multi-crystal/debug).
+                _is_multi = len(_extract_requested_lattice_systems(selected_task)) >= 2
+                _is_dbg = _is_convergence_debug_task(selected_task)
+                _conv_csv = os.path.join(WORKING_DIRECTORY, "convergence_test.csv")
+                if not _is_multi and not _is_dbg and not os.path.isfile(_conv_csv):
+                    _k_ecut_re = re.compile(
+                        r"_k_(?P<k>[0-9]+(?:\.[0-9]+)?)_ecutwfc_(?P<ecut>[0-9]+(?:\.[0-9]+)?)"
+                    )
+                    _preloaded_conv = {}
+                    for _jname in _preloaded_finished:
+                        _km = _k_ecut_re.search(_jname)
+                        if _km:
+                            _preloaded_conv[_jname] = {
+                                "k": float(_km.group("k")),
+                                "ecutwfc": float(_km.group("ecut")),
+                            }
+                    if len(_preloaded_conv) >= 2:
+                        CANVAS.write("jobs_K_and_ecut", _preloaded_conv, overwrite=True)
+                        CANVAS.write("current_convergence_jobs", dict(_preloaded_conv), overwrite=True)
+                        print(
+                            f"[Resume] Preloaded {len(_preloaded_conv)} convergence job(s) "
+                            f"into CANVAS['jobs_K_and_ecut']"
+                        )
+        except Exception as _exc:
+            print(f"[Resume] Warning: could not preload converged jobs: {_exc}")
     reset_token_usage()
     os.environ["OMP_NUM_THREADS"] = "1"
 

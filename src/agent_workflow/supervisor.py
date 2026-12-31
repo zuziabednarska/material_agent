@@ -181,7 +181,11 @@ _OPTIMAL_CONVERGENCE_TASK_RE = re.compile(
     re.IGNORECASE,
 )
 _ADSORPTION_ENERGY_TASK_RE = re.compile(
-    r"\b(?:adsor[bp]tion|binding|chemisorption)\s+energ(?:y|ies)\b",
+    r"\b(?:adsor[bp]tion|binding|chemisorption)\s+energ(?:y|ies)\b"
+    r"|\b(?:prefer\w*|perfer\w*|favor\w*|favour\w*|stable|stability|optimal|best)\b"
+    r"[^.\n]{0,80}\badsor[bp](?:tion|ate)\s+(?:site|config\w*|orientation|geometry)\b"
+    r"|\badsor[bp]tion\s+(?:site|orientation)\b"
+    r"[^.\n]{0,80}\b(?:prefer\w*|perfer\w*|favor\w*|favour\w*|stable|optimal|best)\b",
     re.IGNORECASE,
 )
 _BEEF_UNCERTAINTY_TASK_RE = re.compile(

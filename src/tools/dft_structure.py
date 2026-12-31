@@ -1434,16 +1434,7 @@ def generate_eos_test(
     job_list = []
 
     cell = atom.cell
-    kpoints = [
-        2 * ((np.ceil(2 * np.pi / np.linalg.norm(ii) / kspacing).astype(int)) // 2 + 1) for ii in cell
-    ]
-
-    for i in range(len(kpoints)):
-        if kpoints[i] % 2 == 0:
-            if kpoints[i] > 1:
-                kpoints[i] -= 1
-            else:
-                kpoints[i] += 1
+    kpoints = _compute_kpoints_from_kspacing(atom, kspacing)
 
     for scale in np.linspace(1 - stepSize * 2, 1 + stepSize * 2, 5):
         scale_val = round(float(scale), 6)

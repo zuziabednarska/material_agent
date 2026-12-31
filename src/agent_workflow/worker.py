@@ -193,13 +193,18 @@ def worker_agent_node(state, agent, name, past_steps_list):
     Returns:
         dict: State update ``{"past_steps": past_steps_list, "plan": plan[1:]}``.
     """
-    with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r") as f:
-        status = f.read()
+    def _read_status_flag() -> str:
+        try:
+            with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r", encoding="utf-8") as f:
+                return f.read().strip().lower()
+        except OSError:
+            return "run"
+
+    status = _read_status_flag()
     while status == "stop":
         print(f"Calculation pause, {name} Agent is waiting. cwd: {var.my_WORKING_DIRECTORY}")
         time.sleep(5)
-        with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r") as f:
-            status = f.read()
+        status = _read_status_flag()
 
     print(f"Agent {name} is processing!!!!!")
     if var.my_SAVE_DIALOGUE:

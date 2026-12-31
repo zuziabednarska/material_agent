@@ -1041,6 +1041,53 @@ def write_QE_script_w_ASE(
                 # within 0.18 meV of 1.0e-3 while cutting rotating 90/180-deg BFGS time by ~50%.
                 slab_defaults["forc_conv_thr"] = 2.0e-3
 
+    # Extract QE 7.1+ HUBBARD card parameters from additional_input before calling ASE
+    # (ASE 3.x silently drops 'HUBBARD'/'lda_plus_u'/'Hubbard_U(i)' or writes invalid '&HUBBARD').
+    _DEFAULT_HUBBARD_ORBITALS = {
+        "Sc": "3d", "Ti": "3d", "V": "3d", "Cr": "3d", "Mn": "3d",
+        "Fe": "3d", "Co": "3d", "Ni": "3d", "Cu": "3d", "Zn": "3d",
+        "Y": "4d", "Zr": "4d", "Nb": "4d", "Mo": "4d", "Tc": "4d",
+        "Ru": "4d", "Rh": "4d", "Pd": "4d", "Ag": "4d", "Cd": "4d",
+        "Hf": "5d", "Ta": "5d", "W": "5d", "Re": "5d", "Os": "5d",
+        "Ir": "5d", "Pt": "5d", "Au": "5d",
+        "La": "4f", "Ce": "4f", "Pr": "4f", "Nd": "4f", "Sm": "4f",
+        "Eu": "4f", "Gd": "4f", "Tb": "4f", "Dy": "4f", "Yb": "4f",
+        "U": "5f", "O": "2p", "N": "2p", "C": "2p", "S": "3p",
+    }
+    sanitized_additional: Dict[str, Any] = {}
+    hubbard_projector = "ortho-atomic"
+    hubbard_lines: List[str] = []
+    hubbard_raw_card: Optional[str] = None
+    for k_add, v_add in additional_input.items():
+        k_str = str(k_add).strip()
+        k_low = k_str.lower()
+        if k_low in {"lda_plus_u", "hubbard_proj", "u_projection_type"}:
+            if k_low in {"hubbard_proj", "u_projection_type"} and isinstance(v_add, str) and v_add.strip():
+                hubbard_projector = v_add.strip().strip("()")
+            continue
+        if k_low in {"hubbard", "hubbard_card"}:
+            if isinstance(v_add, str) and v_add.strip():
+                hubbard_raw_card = v_add.strip()
+            elif isinstance(v_add, dict):
+                for hk, hv in v_add.items():
+                    if isinstance(hv, dict):
+                        param_kind = str(hk).strip().upper()
+                        for orb_key, u_val in hv.items():
+                            hubbard_lines.append(f"{param_kind} {orb_key} {float(u_val)}")
+                    else:
+                        hubbard_lines.append(f"U {hk} {float(hv)}")
+            continue
+        m_hu = re.match(r"^hubbard_([uj])\s*\(\s*(\d+)\s*\)$", k_low)
+        if m_hu:
+            kind = m_hu.group(1).upper()
+            sp_idx = int(m_hu.group(2))
+            if 1 <= sp_idx <= len(listofElements):
+                el_sym = listofElements[sp_idx - 1]
+                orb = _DEFAULT_HUBBARD_ORBITALS.get(el_sym, "3d")
+                hubbard_lines.append(f"{kind} {el_sym}-{orb} {float(v_add)}")
+            continue
+        sanitized_additional[k_add] = v_add
+
     qe_input_data: Dict[str, Any] = {
         'calculation': calculation,
         'restart_mode': restart_mode,
@@ -1060,7 +1107,7 @@ def write_QE_script_w_ASE(
         'electron_maxstep': effective_electron_maxstep,
         'input_dft': input_dft,
         **slab_defaults,
-        **additional_input,
+        **sanitized_additional,
     }
 
     # Write the input script
@@ -1071,6 +1118,20 @@ def write_QE_script_w_ASE(
           pseudopotentials=pseudopotentials,
           kpts=tuple(kpoints)
           )
+
+    if hubbard_raw_card or hubbard_lines:
+        if hubbard_raw_card:
+            if re.match(r"^HUBBARD\b", hubbard_raw_card, re.IGNORECASE):
+                card_block = hubbard_raw_card
+            else:
+                card_block = f"HUBBARD ({hubbard_projector})\n{hubbard_raw_card}"
+        else:
+            card_block = f"HUBBARD ({hubbard_projector})\n" + "\n".join(hubbard_lines)
+        try:
+            with open(filenameWDir, "a", encoding="utf-8") as hf:
+                hf.write("\n" + card_block.rstrip() + "\n")
+        except OSError:
+            pass
 
     if calc_low == "ensemble":
         try:

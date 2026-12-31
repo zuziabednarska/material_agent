@@ -912,10 +912,8 @@ def submit_and_monitor_job(
 
     print(f"loaded {len(job_list)} jobs from resource_suggestions.db")
 
-    print("checking pysqa prerequisites...")
-    if not os.path.exists(os.path.join(WORKING_DIRECTORY, "slurm.sh")) or not os.path.exists(os.path.join(WORKING_DIRECTORY, "queue.yaml")):
-        print("Creating pysqa prerequisites...")
-        create_pysqa_prerequisites(WORKING_DIRECTORY, hpc_config=hpc_cfg)
+    print("Refreshing pysqa SLURM templates from active HPC config...")
+    create_pysqa_prerequisites(WORKING_DIRECTORY, hpc_config=hpc_cfg)
 
     qa = QueueAdapter(directory=WORKING_DIRECTORY)
 

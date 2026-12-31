@@ -19,6 +19,7 @@ INTERNAL_WORKING_DIR_FILES = {
 INTERNAL_WORKING_DIR_SKIP_DIRS = {"__pycache__", "out", ".git"}
 
 _RY_TO_EV = 13.605693122994
+_BOHR_TO_ANGSTROM = 0.529177210903
 
 
 def list_working_dir_files(working_dir: Optional[str] = None, max_files: int = 80) -> str:
@@ -277,10 +278,27 @@ def summarize_qe_pwo_text(text: str, max_chars: int = 1600) -> str:
                     lengths_summary.append((vx * vx + vy * vy + vz * vz) ** 0.5)
                 except ValueError:
                     pass
-        if len(lengths_summary) == 3 and "angstrom" in final_cell_block[0].lower():
-            summary_lines.append(
-                f"Final cell lengths (A): a={lengths_summary[0]:.6f}, b={lengths_summary[1]:.6f}, c={lengths_summary[2]:.6f}"
-            )
+        if len(lengths_summary) == 3:
+            hdr_low = final_cell_block[0].lower()
+            cell_scale_a = None
+            if "angstrom" in hdr_low:
+                cell_scale_a = 1.0
+            elif "bohr" in hdr_low:
+                cell_scale_a = _BOHR_TO_ANGSTROM
+            elif "alat" in hdr_low:
+                m_al = re.search(r"alat\s*=\s*([0-9.+-eEdD]+)", hdr_low)
+                if not m_al:
+                    m_al = re.search(r"lattice\s+parameter\s*\(\s*alat\s*\)\s*=\s*([0-9.+-eEdD]+)\s*a\.u\.", text, re.IGNORECASE)
+                if m_al:
+                    try:
+                        cell_scale_a = float(m_al.group(1).replace("d", "e").replace("D", "e")) * _BOHR_TO_ANGSTROM
+                    except ValueError:
+                        cell_scale_a = None
+            if cell_scale_a is not None:
+                summary_lines.append(
+                    f"Final cell lengths (A): a={lengths_summary[0] * cell_scale_a:.6f}, "
+                    f"b={lengths_summary[1] * cell_scale_a:.6f}, c={lengths_summary[2] * cell_scale_a:.6f}"
+                )
     for meta in (ecutwfc, ecutrho, nkpts, nat, ntyp, dft_xc):
         if meta:
             summary_lines.append(meta)

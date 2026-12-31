@@ -200,9 +200,12 @@ def select_k_ecut(convergence_data: pd.DataFrame, error_threshold: float, natom:
     )
     if df_kspacing.empty:
         raise ValueError(f"No converged calculations found at finest kspacing={min_kspacing}.")
-    # convert the energy to meV/atom
+    # convert the energy to meV/atom and require tail-monotonic convergence
+    # (chosen value AND all finer tested values must remain below error_threshold)
     df_kspacing['error'] = (df_kspacing['energy'] - df_kspacing.iloc[-1]['energy']).abs() / natom * 1000
-    df_kspacing['Acceptable'] = df_kspacing['error'] < error_threshold
+    raw_ok_e = df_kspacing['error'] < error_threshold
+    tail_ok_e = raw_ok_e.iloc[::-1].cummin().iloc[::-1]
+    df_kspacing['Acceptable'] = tail_ok_e
     acc_ecut = df_kspacing[df_kspacing['Acceptable'] == True]
     if acc_ecut.empty:
         raise ValueError(f"No ecutwfc satisfied threshold={error_threshold} meV/atom.")
@@ -219,9 +222,11 @@ def select_k_ecut(convergence_data: pd.DataFrame, error_threshold: float, natom:
     )
     if df_ecutwfc.empty:
         raise ValueError(f"No converged calculations found at highest ecutwfc={max_ecutwfc}.")
-    # convert the energy to meV/atom
+    # convert the energy to meV/atom and require tail-monotonic convergence
     df_ecutwfc['error'] = (df_ecutwfc['energy'] - df_ecutwfc.iloc[-1]['energy']).abs() / natom * 1000
-    df_ecutwfc['Acceptable'] = df_ecutwfc['error'] < error_threshold
+    raw_ok_k = df_ecutwfc['error'] < error_threshold
+    tail_ok_k = raw_ok_k.iloc[::-1].cummin().iloc[::-1]
+    df_ecutwfc['Acceptable'] = tail_ok_k
     acc_k = df_ecutwfc[df_ecutwfc['Acceptable'] == True]
     if acc_k.empty:
         raise ValueError(f"No kspacing satisfied threshold={error_threshold} meV/atom.")

@@ -6,6 +6,7 @@ Graph topology::
 """
 
 import functools
+import os
 
 from langchain_core.prompts import ChatPromptTemplate
 from langgraph.graph import END, START, StateGraph
@@ -95,8 +96,10 @@ def create_planning_graph(config: dict) -> StateGraph:
         CompiledStateGraph: Executable LangGraph workflow ready for ``.stream()``.
     """
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
-    with open(f"{WORKING_DIRECTORY}/status.txt", "w") as f:
-        f.write("run")
+    _status_path = os.path.join(WORKING_DIRECTORY, "status.txt")
+    if not os.path.isfile(_status_path):
+        with open(_status_path, "w", encoding="utf-8") as f:
+            f.write("run")
 
     llm = get_llm(config, role="supervisor")
     workerllm = get_llm(config, role="worker")

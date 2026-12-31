@@ -300,13 +300,18 @@ def add_resource_suggestion(
         except Exception:
             pass
 
-    # Keep mpirun -np / -n in sync whenever a RAM/slab safety floor raised effective_ntasks
-    if effective_ntasks != ntasks and "mpirun" in clean_script:
-        clean_script = re.sub(
+    # Always keep mpirun -np / -n synchronized with effective_ntasks
+    # (prevents SLURM 'not enough slots' crashes even when HPC_Agent mistyped -np).
+    if "mpirun" in clean_script:
+        synced_script = re.sub(
             r"(\bmpirun\b[^\n]*?(?:-np|-n)\s+)\d+",
             rf"\g<1>{effective_ntasks}",
             clean_script,
         )
+        if synced_script != clean_script:
+            clean_script = synced_script
+            if effective_ntasks == ntasks:
+                floor_notes.append(f"synced mpirun -np to ntasks={effective_ntasks}")
 
     new_resource_dict = {
         clean_input: {
@@ -338,6 +343,7 @@ def add_resource_suggestion(
 _ACTIVE_PYSQA_STATES = {
     "pending", "running", "queued", "refresh",
     "configuring", "completing", "submitted", "suspending",
+    "pd", "r", "cf", "cg", "s", "rq", "rs", "si", "so", "st",
 }
 
 
@@ -391,7 +397,7 @@ def _wrap_relax_script_with_auto_resume(
         f"  {pw_line}\n"
         f"  _PW_RC=$?\n"
         f"  set -e\n"
-        f"  if [ $_PW_RC -eq 0 ] && grep -q \"JOB DONE.\" \"{out_name}\" 2>/dev/null && grep -q \"bfgs converged\" \"{out_name}\" 2>/dev/null; then\n"
+        f"  if [ $_PW_RC -eq 0 ] && grep -q \"JOB DONE.\" \"{out_name}\" 2>/dev/null && grep -qi \"bfgs converged\" \"{out_name}\" 2>/dev/null; then\n"
         f"    echo \"[DREAMS Auto-Resume] {input_file} converged cleanly on round $_BFGS_ROUND!\"\n"
         f"    break\n"
         f"  fi\n"
@@ -810,7 +816,13 @@ def submit_and_monitor_job(
                                 m_runtime = max(m_runtime, min(180 if m_nat >= 8 else 60, int(hpc_cfg["max_runtime_minutes"])))
                         except Exception:
                             pass
-                    m_mpi = f"{mpi_cmd} -np {m_ntasks}" if ("mpirun" in mpi_cmd and "-np" not in mpi_cmd and " -n " not in mpi_cmd) else mpi_launch
+                    if "mpirun" in mpi_cmd:
+                        if re.search(r"(?:-np|-n)\s+\d+", mpi_cmd):
+                            m_mpi = re.sub(r"((?:-np|-n)\s+)\d+", rf"\g<1>{m_ntasks}", mpi_cmd)
+                        else:
+                            m_mpi = f"{mpi_cmd} -np {m_ntasks}"
+                    else:
+                        m_mpi = mpi_launch
                     m_script = (
                         f"{qe_load_cmd}\n\n"
                         'echo "Job started on $(hostname) at $(date)"\n\n'
@@ -862,6 +874,7 @@ def submit_and_monitor_job(
     queueIDList = []
     job_id_to_file: Dict[int, str] = {}
     slurm_error_jobs: Dict[int, str] = {}
+    submission_errors: Dict[str, str] = {}
 
     for inputFile in job_list:
         if not os.path.exists(os.path.join(WORKING_DIRECTORY, inputFile)):
@@ -901,31 +914,45 @@ def submit_and_monitor_job(
             f"[DREAMS Resources] {inputFile}: ntasks={resource_dict[inputFile]['ntasks']}, "
             f"runtime={resource_dict[inputFile]['runtime']} min, mem_per_cpu={job_mem_mb}M ({job_mem_note})"
         )
-        try:
-            job_id = qa.submit_job(
-                working_directory=WORKING_DIRECTORY,
-                cores=resource_dict[inputFile]["ntasks"],
-                memory_max=job_mem_mb,
-                queue="slurm",
-                job_name=f"dreams_{safe_stem}",
-                cores_max=resource_dict[inputFile]["ntasks"],
-                nodes_max=resource_dict[inputFile]["nnodes"],
-                partition=resource_dict[inputFile]["partition"],
-                account=hpc_cfg["account"],
-                run_time_max=resource_dict[inputFile]["runtime"],
-                command=_wrap_relax_script_with_auto_resume(
-                    resource_dict[inputFile]["submissionScript"],
-                    pwi_path,
-                    inputFile,
-                    outputFile or f"{inputFile}.pwo",
-                ),
-                errNoutName=inputFile,
-            )
-        except Exception as exc:
-            return f"Job submission failed for {inputFile}: {exc}"
+        job_id = None
+        last_sub_exc = None
+        for sub_attempt in range(3):
+            try:
+                job_id = qa.submit_job(
+                    working_directory=WORKING_DIRECTORY,
+                    cores=resource_dict[inputFile]["ntasks"],
+                    memory_max=job_mem_mb,
+                    queue="slurm",
+                    job_name=f"dreams_{safe_stem}",
+                    cores_max=resource_dict[inputFile]["ntasks"],
+                    nodes_max=resource_dict[inputFile]["nnodes"],
+                    partition=resource_dict[inputFile]["partition"],
+                    account=hpc_cfg["account"],
+                    run_time_max=resource_dict[inputFile]["runtime"],
+                    command=_wrap_relax_script_with_auto_resume(
+                        resource_dict[inputFile]["submissionScript"],
+                        pwi_path,
+                        inputFile,
+                        outputFile or f"{inputFile}.pwo",
+                    ),
+                    errNoutName=inputFile,
+                )
+                if job_id is not None:
+                    break
+                last_sub_exc = RuntimeError("scheduler returned no job ID")
+            except Exception as exc:
+                last_sub_exc = exc
+            if sub_attempt < 2:
+                time.sleep(3 * (sub_attempt + 1))
 
         if job_id is None:
-            return f"Job submission failed for {inputFile}: scheduler returned no job ID."
+            if not queueIDList:
+                return f"Job submission failed for {inputFile}: {last_sub_exc}"
+            # Earlier jobs in this batch are already live in SLURM; record this failure
+            # and keep monitoring the submitted jobs instead of orphaning them.
+            submission_errors[inputFile] = str(last_sub_exc)
+            print(f"[SLURM] Submission failed for {inputFile} ({last_sub_exc}); continuing to monitor {len(queueIDList)} already-submitted job(s).")
+            continue
 
         queueIDList.append(job_id)
         job_id_to_file[job_id] = inputFile
@@ -1002,6 +1029,10 @@ def submit_and_monitor_job(
         out_name = resource_dict[job]["outputFilename"] or f"{job}.pwo"
         out_path = os.path.join(WORKING_DIRECTORY, out_name)
         pwi_path = os.path.join(WORKING_DIRECTORY, job)
+        if job in submission_errors:
+            notConvergedJobs.append(job)
+            failed_entries.append((job, f"SLURM submission failed: {submission_errors[job]}", "", ""))
+            continue
         if job in slurm_error_names:
             notConvergedJobs.append(job)
             pwo_diag = _read_qe_pwo_diagnostic(out_path)

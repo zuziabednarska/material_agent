@@ -26,12 +26,42 @@ import shutil
 import sys
 
 
+_BOHR_TO_ANGSTROM = 0.529177210903
+
 _POS_BLOCK_RE = re.compile(
     r"ATOMIC_POSITIONS\s*(?:\(([^)]+)\)|([A-Za-z_]+))[^\n]*\n((?:\s*[A-Za-z]{1,2}\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+[^\n]*\n)+)"
 )
 _CELL_BLOCK_RE = re.compile(
     r"CELL_PARAMETERS\s*(?:\(([^)]+)\)|([A-Za-z_=\s0-9.]+))?\s*\n((?:\s*[-0-9.eEdD+]+\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+[^\n]*\n){3})"
 )
+
+
+def _convert_cell_block_to_angstrom(cell_unit: str, cell_body: str, pwo_text: str = "") -> tuple:
+    """Convert QE CELL_PARAMETERS (angstrom / bohr / alat=X) to valid QE input syntax in angstrom."""
+    unit_low = (cell_unit or "angstrom").strip().lower()
+    if "angstrom" in unit_low:
+        return "angstrom", cell_body
+    if "bohr" in unit_low:
+        scale = _BOHR_TO_ANGSTROM
+    elif "alat" in unit_low:
+        m_alat = re.search(r"alat\s*=\s*([0-9.+-eEdD]+)", unit_low)
+        if not m_alat and pwo_text:
+            m_alat = re.search(r"lattice\s+parameter\s*\(\s*alat\s*\)\s*=\s*([0-9.+-eEdD]+)\s*a\.u\.", pwo_text, re.IGNORECASE)
+        if not m_alat:
+            return cell_unit, cell_body
+        alat_bohr = float(m_alat.group(1).replace("d", "e").replace("D", "e"))
+        scale = alat_bohr * _BOHR_TO_ANGSTROM
+    else:
+        return cell_unit, cell_body
+
+    conv_lines = []
+    for raw_ln in cell_body.strip().splitlines():
+        parts = raw_ln.split()
+        if len(parts) < 3:
+            return cell_unit, cell_body
+        vals = [float(parts[k].replace("d", "e").replace("D", "e")) * scale for k in range(3)]
+        conv_lines.append(f"{vals[0]:16.10f} {vals[1]:16.10f} {vals[2]:16.10f}")
+    return "angstrom", "\n".join(conv_lines) + "\n"
 
 
 def _extract_pwi_flags(pwi_text: str):
@@ -70,12 +100,30 @@ def warm_restart_pwi_from_pwo(pwi_path: str, pwo_path: str, archive_path: str = 
     if pwi_start is None or len(pwo_lines) != len(orig_flags):
         return False
 
+    # Convert ATOMIC_POSITIONS (bohr / alat) to angstrom if needed (crystal & angstrom kept verbatim)
+    pos_unit_out = unit
+    pos_scale = 1.0
+    unit_low = unit.lower()
+    if "bohr" in unit_low:
+        pos_scale = _BOHR_TO_ANGSTROM
+        pos_unit_out = "angstrom"
+    elif "alat" in unit_low:
+        m_alat_pos = re.search(r"lattice\s+parameter\s*\(\s*alat\s*\)\s*=\s*([0-9.+-eEdD]+)\s*a\.u\.", pwo_text, re.IGNORECASE)
+        if m_alat_pos:
+            pos_scale = float(m_alat_pos.group(1).replace("d", "e").replace("D", "e")) * _BOHR_TO_ANGSTROM
+            pos_unit_out = "angstrom"
+
     rebuilt_lines = []
     for raw_ln, flg in zip(pwo_lines, orig_flags):
         parts = raw_ln.split()
         if len(parts) < 4:
             return False
         sym, x, y, z = parts[0], parts[1], parts[2], parts[3]
+        if pos_scale != 1.0:
+            xf = float(x.replace("d", "e").replace("D", "e")) * pos_scale
+            yf = float(y.replace("d", "e").replace("D", "e")) * pos_scale
+            zf = float(z.replace("d", "e").replace("D", "e")) * pos_scale
+            x, y, z = f"{xf:.10f}", f"{yf:.10f}", f"{zf:.10f}"
         # Prefer explicit flags from pwo if present, otherwise preserve original pwi flags
         eff_flag = " ".join(parts[4:7]) if len(parts) >= 7 else flg
         if eff_flag:
@@ -83,18 +131,19 @@ def warm_restart_pwi_from_pwo(pwi_path: str, pwo_path: str, archive_path: str = 
         else:
             rebuilt_lines.append(f"{sym:<4s} {x:>18s} {y:>18s} {z:>18s}")
 
-    new_block = f"ATOMIC_POSITIONS ({unit})\n" + "\n".join(rebuilt_lines) + "\n"
+    new_block = f"ATOMIC_POSITIONS ({pos_unit_out})\n" + "\n".join(rebuilt_lines) + "\n"
     updated_pwi = pwi_text[:pwi_start] + new_block + pwi_text[pwi_end:]
 
     # For vc-relax warm restarts, also update CELL_PARAMETERS with the latest cell from .pwo
-    # so atomic positions and lattice vectors remain physically consistent.
+    # (converting QE 7.2 CELL_PARAMETERS (alat=...) or (bohr) to valid CELL_PARAMETERS (angstrom)).
     pwo_cell_blocks = list(_CELL_BLOCK_RE.finditer(pwo_text))
     pwi_cell_match = _CELL_BLOCK_RE.search(updated_pwi)
     if pwo_cell_blocks and pwi_cell_match:
         last_cell = pwo_cell_blocks[-1]
-        cell_unit = (last_cell.group(1) or last_cell.group(2) or "angstrom").strip()
-        cell_body = last_cell.group(3)
-        new_cell_block = f"CELL_PARAMETERS ({cell_unit})\n{cell_body}"
+        raw_cell_unit = (last_cell.group(1) or last_cell.group(2) or "angstrom").strip()
+        raw_cell_body = last_cell.group(3)
+        eff_cell_unit, eff_cell_body = _convert_cell_block_to_angstrom(raw_cell_unit, raw_cell_body, pwo_text=pwo_text)
+        new_cell_block = f"CELL_PARAMETERS ({eff_cell_unit})\n{eff_cell_body}"
         updated_pwi = (
             updated_pwi[: pwi_cell_match.start()]
             + new_cell_block

@@ -44,6 +44,10 @@ def get_convergence_suggestions(
     question: Annotated[str, "Question about this job, e.g. 'Why this job did not converge?' or 'how to improve the accuracy of this job?'"],
 ):
     "Get suggestions on how to resolve issues for a certain job, i.e. converge or not accurate enough."
+    clean_name = os.path.basename((filename or "").strip())
+    if clean_name.endswith(".pwi.pwo"):
+        clean_name = clean_name[:-4]
+    filename = clean_name
     outFile = filename + ".pwo"
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
 
@@ -228,12 +232,15 @@ def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation fil
     if sys_counts == (slab_counts + ads_counts):
         slab_scale = 1.0
         NslabInSystem = int(len(slab))
-    elif len(slab_counts) == 1:
-        slabSpecies = slab.numbers[0]
-        NslabInSystem = int(system.numbers.tolist().count(slabSpecies))
-        slab_scale = float(NslabInSystem) / float(len(slab))
     else:
-        # Multi-species slab (alloy or oxide) with possible supercell scaling
+        # Unified stoichiometry validation for both single-element and multi-species slabs
+        # (ensures all adsorbate atoms are actually present and remaining atoms form a valid multiple of slab).
+        if not all(sys_counts[el] >= cnt for el, cnt in ads_counts.items()):
+            return (
+                f"Stoichiometry mismatch in calculate_formation_E: system ({dict(sys_counts)}) "
+                f"does not contain the adsorbate atoms ({dict(ads_counts)}). "
+                "Verify that systemFilePath points to the relaxed slab+adsorbate calculation."
+            )
         remaining = sys_counts - ads_counts
         ratios = [remaining[el] / cnt for el, cnt in slab_counts.items() if cnt > 0]
         if (
@@ -336,7 +343,8 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
             f"(valid indices 0..{len(finished_jobs) - 1}): {finished_jobs}"
         )
 
-    job_list = [finished_jobs[i] for i in jobFileIdx]
+    dedup_idx = list(dict.fromkeys(jobFileIdx))
+    job_list = [finished_jobs[i] for i in dedup_idx]
     print(f"actual job list: {job_list}")
 
     pairs = []
@@ -497,7 +505,8 @@ def get_kspacing_ecutwfc(
             f"(valid indices 0..{len(finished_jobs) - 1}): {finished_jobs}"
         )
 
-    job_list = [finished_jobs[i] for i in jobFileIdx]
+    dedup_idx = list(dict.fromkeys(jobFileIdx))
+    job_list = [finished_jobs[i] for i in dedup_idx]
     print(f"actual job list: {job_list}")
     print(f"successfully read {len(job_list)} jobs, and {len(job_dict)} job_dict")
 
@@ -616,26 +625,31 @@ def get_kspacing_ecutwfc(
     with open(summary_path, 'w', encoding='utf-8') as fh:
         json.dump(summary, fh, indent=2)
 
-    CANVAS.write(
-        'optimal_convergence_params',
-        {
-            'kspacing': k_val_chosen,
-            'ecutwfc': ecut_val_chosen,
-            'threshold_meV_per_atom': threshold_val,
-            'nat': nat_val,
-            'formula': next(iter(conv_formulas), ""),
-            'summary_file': 'convergence_summary.json',
-        },
-        overwrite=True,
-    )
+    needs_finer_ecut = bool(finnerEcut and ecut_val_chosen < 120)
+    needs_finer_k = bool(finnerKspacing and k_val_chosen > 0.1)
 
-    if finnerEcut and ecut_val_chosen < 120 and finnerKspacing and k_val_chosen > 0.1:
+    if needs_finer_ecut and needs_finer_k:
+        CANVAS.write('optimal_convergence_params', None, overwrite=True)
         ans = "Only the calculation with the finest settings is finished. Please regenerate the convergence test with finner ecutwfc and finner kspacing. Do not infer converged settings yourself!"
-    elif finnerEcut and ecut_val_chosen < 120:
+    elif needs_finer_ecut:
+        CANVAS.write('optimal_convergence_params', None, overwrite=True)
         ans = "Only calculations with the finest ecutwfc is finished. Please regenerate the convergence test with finner ecutwfc. Do not infer converged settings yourself!"
-    elif finnerKspacing and k_val_chosen > 0.1:
+    elif needs_finer_k:
+        CANVAS.write('optimal_convergence_params', None, overwrite=True)
         ans = "Only the calculation with the finest kspacing is finished. Please regenerate the convergence test with finner kspacing. Do not infer converged settings yourself!"
     else:
+        CANVAS.write(
+            'optimal_convergence_params',
+            {
+                'kspacing': k_val_chosen,
+                'ecutwfc': ecut_val_chosen,
+                'threshold_meV_per_atom': threshold_val,
+                'nat': nat_val,
+                'formula': next(iter(conv_formulas), ""),
+                'summary_file': 'convergence_summary.json',
+            },
+            overwrite=True,
+        )
         ans = f"Please use kspacing {k_val_chosen} and ecutwfc {ecut_val_chosen} for the production calculation"
 
     ecut_summary_str = ", ".join(
@@ -720,9 +734,15 @@ def analyze_BEEF_result(
             )
         try:
             with open(resolved, "r", encoding="utf-8", errors="replace") as _pwo_f:
-                cutoffs_by_label[label] = _extract_pwo_cutoffs(_pwo_f.read())
-        except OSError:
-            cutoffs_by_label[label] = (None, None)
+                _pwo_txt = _pwo_f.read()
+        except OSError as exc:
+            return f"Failed to read {label} BEEF output '{resolved}': {exc}."
+        if "JOB DONE." not in _pwo_txt or "convergence not achieved" in _pwo_txt.lower():
+            return (
+                f"{label} BEEF output '{os.path.basename(resolved)}' did not finish cleanly "
+                "(missing 'JOB DONE.' or SCF convergence NOT achieved). Re-run before analyzing BEEF ensembles."
+            )
+        cutoffs_by_label[label] = _extract_pwo_cutoffs(_pwo_txt)
         try:
             atoms_ref = read(resolved)
             ref_energies.append(float(atoms_ref.get_potential_energy()))
@@ -932,7 +952,8 @@ def read_energy_from_output(jobFileIdx: Annotated[List[int], "indexs of files in
     invalid_idx = [i for i in jobFileIdx if i < 0 or i >= len(full_job_list)]
     if invalid_idx:
         return f"Invalid jobFileIdx {invalid_idx}: finished_job_list has length {len(full_job_list)} (valid indices 0..{len(full_job_list)-1})."
-    job_list = np.array(full_job_list, dtype=str)[jobFileIdx]
+    dedup_idx = list(dict.fromkeys(jobFileIdx))
+    job_list = np.array(full_job_list, dtype=str)[dedup_idx]
     print(f"actual job list: {job_list}")
 
     result = ""

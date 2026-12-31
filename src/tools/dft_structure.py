@@ -100,7 +100,7 @@ def _lookup_dft_lattice_constant(species: str, working_dir: Optional[str]) -> Op
         sources.append(canvas_lc)
     for data in sources:
         for formula_key, entry in data.items():
-            m_el = re.match(r"^([A-Z][a-z]?)", str(formula_key).strip())
+            m_el = re.match(r"^([A-Z][a-z]?)([0-9]*)$", str(formula_key).strip())
             if m_el and m_el.group(1) == target_el and isinstance(entry, dict):
                 val = entry.get("lattice_constant_angstrom")
                 if val is not None:
@@ -185,8 +185,10 @@ def generateSurface_and_getPossibleSite(species: Annotated[str, "Element symbol"
     mySites = mySurface.info['adsorbate_info']['sites']
 
     tmpAtom = func(species, size=(1, 1, 1), a=effective_a_dict[species])
+    cell_mat = np.asarray(tmpAtom.cell, dtype=float)
     for site in mySites.keys():
-        mySites[site] = np.sum(tmpAtom.cell * [mySites[site][0], mySites[site][1], 0], axis=0)[:2]
+        uv = np.array([float(mySites[site][0]), float(mySites[site][1]), 0.0], dtype=float)
+        mySites[site] = (uv @ cell_mat)[:2]
 
     output_capture = io.StringIO()
     with contextlib.redirect_stdout(output_capture):
@@ -773,18 +775,9 @@ def write_QE_script_w_ASE(
             f"get_kspacing_ecutwfc(jobFileIdx={conv_indices}, threshold=1.0) first to determine "
             f"the converged kspacing and ecutwfc before writing '{filename}'."
         )
-    if ecutwfc <= 0:
-        return f"Invalid ecutwfc={ecutwfc}: must be a positive number (typically 30-100 Ry)."
     rho_mult = _infer_ecutrho_multiplier(list(pseudopotentials.values()), resolved_pseudo_dir)
     if ecutrho <= 0:
         ecutrho = float(ecutwfc) * float(rho_mult)
-    elif float(ecutrho) < 4.0 * float(ecutwfc):
-        return (
-            f"Inconsistent cutoffs: ecutrho={ecutrho} Ry is less than 4 * ecutwfc "
-            f"(ecutwfc={ecutwfc} Ry, minimum ecutrho={4.0 * float(ecutwfc)} Ry). "
-            "Did you omit the `ecutwfc` argument (which defaults to 50.0 Ry)? "
-            "Please explicitly pass `ecutwfc` (and either omit `ecutrho` or set `ecutrho >= 4 * ecutwfc`)."
-        )
     elif rho_mult >= 8 and float(ecutrho) < float(rho_mult) * float(ecutwfc):
         # Ultrasoft / PAW pseudopotentials require a denser augmentation charge grid
         # (typically 8*ecutwfc) to prevent egg-box force noise and maintain consistent
@@ -1164,6 +1157,63 @@ def write_QE_script_w_ASE(
             continue
         sanitized_additional[k_add] = v_add
 
+    # ASE 3.30 write_espresso_in derives starting_magnetization(i) EXCLUSIVELY from
+    # atoms.get_initial_magnetic_moments() (overwriting any starting_magnetization(i)
+    # passed in input_data) and forces nspin=2 whenever any initial magmom is non-zero.
+    # Sync explicit nspin / starting_magnetization settings onto `atoms` before writing.
+    atoms_for_write = atoms.copy()
+    merged_spin_cfg = {**slab_defaults, **sanitized_additional}
+    eff_nspin = merged_spin_cfg.get("nspin", 1)
+    eff_noncolin = bool(merged_spin_cfg.get("noncolin", False))
+    try:
+        eff_nspin_int = int(eff_nspin)
+    except (TypeError, ValueError):
+        eff_nspin_int = 1
+
+    # Preserve ASE species order (first appearance in atoms) and caller listofElements order
+    atom_species_order = list(dict.fromkeys(atoms_for_write.get_chemical_symbols()))
+    caller_species_order = [str(el).strip() for el in listofElements if str(el).strip() in atom_species_order]
+    index_species_order = caller_species_order if len(caller_species_order) == len(atom_species_order) else atom_species_order
+
+    explicit_mag_by_el: Dict[str, float] = {}
+    for src_dict in (slab_defaults, sanitized_additional):
+        keys_to_pop = []
+        for mk, mv in list(src_dict.items()):
+            mk_low = str(mk).strip().lower()
+            if mk_low == "starting_magnetization" and isinstance(mv, dict):
+                for el_k, mag_v in mv.items():
+                    try:
+                        explicit_mag_by_el[str(el_k).strip()] = float(mag_v)
+                    except (TypeError, ValueError):
+                        pass
+                keys_to_pop.append(mk)
+            else:
+                m_sm = re.match(r"^starting_magnetization\s*\(\s*(\d+)\s*\)$", mk_low)
+                if m_sm:
+                    sp_i = int(m_sm.group(1))
+                    if 1 <= sp_i <= len(index_species_order):
+                        try:
+                            explicit_mag_by_el[index_species_order[sp_i - 1]] = float(mv)
+                        except (TypeError, ValueError):
+                            pass
+                    keys_to_pop.append(mk)
+        for pk in keys_to_pop:
+            src_dict.pop(pk, None)
+
+    if eff_nspin_int == 1 and not eff_noncolin:
+        # Prevent ASE from silently forcing nspin=2 from .xyz default magmoms
+        atoms_for_write.set_initial_magnetic_moments(None)
+    else:
+        if explicit_mag_by_el:
+            magmoms = [float(explicit_mag_by_el.get(sym, 0.0)) for sym in atoms_for_write.get_chemical_symbols()]
+            atoms_for_write.set_initial_magnetic_moments(magmoms)
+        else:
+            existing_mags = [float(m) for m in atoms_for_write.get_initial_magnetic_moments()]
+            if any(abs(m) > 1.0 for m in existing_mags):
+                # Clamp Bohr-magneton defaults (e.g., Fe=2.3) into QE 7.2 [-1, 1] fraction range
+                clamped = [max(-1.0, min(1.0, m / 5.0)) if abs(m) > 1.0 else m for m in existing_mags]
+                atoms_for_write.set_initial_magnetic_moments(clamped)
+
     qe_input_data: Dict[str, Any] = {
         'calculation': calculation,
         'restart_mode': restart_mode,
@@ -1188,7 +1238,7 @@ def write_QE_script_w_ASE(
 
     # Write the input script
     write(filenameWDir,
-          atoms,
+          atoms_for_write,
           input_data=qe_input_data,
           format='espresso-in',
           pseudopotentials=pseudopotentials,
@@ -1478,21 +1528,31 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
 
     ecutwfc_max = max(ecutwfc)
     kspacing_min = min(kspacing)
-    tmpName = os.path.splitext(input_file_name)[0].split('_k_')[0]
+    tmpName = os.path.splitext(os.path.basename(input_file_name))[0].split('_k_')[0]
     job_list_dict = {}
     job_list = []
+
+    def _set_cutoffs(src_lines: list[str], e_wfc: int, mult: int) -> list[str]:
+        out_l = list(src_lines)
+        has_rho = False
+        wfc_idx = None
+        for idx_l, ln in enumerate(out_l):
+            if re.match(r"^\s*ecutwfc\s*=", ln, re.IGNORECASE):
+                out_l[idx_l] = f"    ecutwfc = {e_wfc},\n"
+                wfc_idx = idx_l
+            elif re.match(r"^\s*ecutrho\s*=", ln, re.IGNORECASE):
+                out_l[idx_l] = f"    ecutrho = {e_wfc * mult},\n"
+                has_rho = True
+        if not has_rho and wfc_idx is not None:
+            out_l.insert(wfc_idx + 1, f"    ecutrho = {e_wfc * mult},\n")
+        return out_l
 
     # Generate the input script for highest ecutwfc different kspacing
     for k in kspacing:
         kpoints = _compute_kpoints_from_kspacing(atom, k)
 
         new_file_name = f'{tmpName}_k_{k}_ecutwfc_{ecutwfc_max}.pwi'
-        lines = list(template_lines)
-        for i, line in enumerate(lines):
-            if re.match(r"^\s*ecutwfc\s*=", line, re.IGNORECASE):
-                lines[i] = f'    ecutwfc = {ecutwfc_max},\n'
-            elif re.match(r"^\s*ecutrho\s*=", line, re.IGNORECASE):
-                lines[i] = f"    ecutrho = {ecutwfc_max * rho_mult},\n"
+        lines = _set_cutoffs(template_lines, ecutwfc_max, rho_mult)
         lines = _replace_qe_kpoints_card(lines, kpoints)
 
         lines = _rewrite_qe_control_isolation(
@@ -1516,12 +1576,7 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
         kpoints = kpoints_finest
 
         new_file_name = f'{tmpName}_k_{kspacing_min}_ecutwfc_{e}.pwi'
-        lines = list(template_lines)
-        for i, line in enumerate(lines):
-            if re.match(r"^\s*ecutwfc\s*=", line, re.IGNORECASE):
-                lines[i] = f'    ecutwfc = {e},\n'
-            elif re.match(r"^\s*ecutrho\s*=", line, re.IGNORECASE):
-                lines[i] = f"    ecutrho = {e * rho_mult},\n"
+        lines = _set_cutoffs(template_lines, e, rho_mult)
         lines = _replace_qe_kpoints_card(lines, kpoints)
 
         lines = _rewrite_qe_control_isolation(
@@ -1578,8 +1633,18 @@ def generate_eos_test(
             ecutwfc: int, the ecutwfc to be tested
             stepSize: float, the step size for the scale factor, default is 0.025, which will scale the cell size from 0.95 to 1.05
     '''
-    if not (0.01 < stepSize < 0.1):
+    try:
+        step_size_f = float(stepSize)
+        kspacing_f = float(kspacing)
+        ecutwfc_i = int(ecutwfc)
+    except (TypeError, ValueError) as exc:
+        return f"Invalid EOS numeric parameter: {exc}."
+    if not (np.isfinite(step_size_f) and 0.01 < step_size_f < 0.1):
         return f"Invalid stepSize={stepSize}: stepSize should be strictly between 0.01 and 0.1 (e.g. 0.025)."
+    if not (np.isfinite(kspacing_f) and kspacing_f > 0):
+        return f"Invalid kspacing={kspacing}: must be a positive finite number (in A^-1, e.g. 0.2)."
+    if ecutwfc_i <= 0:
+        return f"Invalid ecutwfc={ecutwfc}: must be a positive integer (in Ry, e.g. 60)."
 
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
     input_file, err_msg = _validate_qe_pwi_template(input_file_name, WORKING_DIRECTORY)
@@ -1593,7 +1658,7 @@ def generate_eos_test(
 
     CANVAS.canvas['jobs_K_and_ecut'] = {}
     CANVAS.canvas['current_convergence_jobs'] = {}
-    prefix = os.path.splitext(input_file_name)[0]
+    prefix = os.path.splitext(os.path.basename(input_file_name))[0]
 
     with open(input_file, 'r') as f:
         template_lines = f.readlines()
@@ -1609,21 +1674,28 @@ def generate_eos_test(
     job_list = []
 
     cell = atom.cell
-    kpoints = _compute_kpoints_from_kspacing(atom, kspacing)
+    kpoints = _compute_kpoints_from_kspacing(atom, kspacing_f)
 
-    for scale in np.linspace(1 - stepSize * 2, 1 + stepSize * 2, 5):
+    for scale in np.linspace(1 - step_size_f * 2, 1 + step_size_f * 2, 5):
         scale_val = round(float(scale), 6)
         new_file_name = f"{prefix}_{scale_val}.pwi"
         lines = list(template_lines)
+        has_rho = False
+        wfc_idx = None
         for i, line in enumerate(lines):
             if re.match(r"^\s*ecutwfc\s*=", line, re.IGNORECASE):
-                lines[i] = f"    ecutwfc = {ecutwfc},\n"
+                lines[i] = f"    ecutwfc = {ecutwfc_i},\n"
+                wfc_idx = i
             elif re.match(r"^\s*ecutrho\s*=", line, re.IGNORECASE):
-                lines[i] = f"    ecutrho = {ecutwfc * rho_mult},\n"
+                lines[i] = f"    ecutrho = {ecutwfc_i * rho_mult},\n"
+                has_rho = True
             elif re.match(r"^\s*CELL_PARAMETERS\b", line, re.IGNORECASE):
+                lines[i] = "CELL_PARAMETERS angstrom\n"
                 lines[i + 1] = f"{cell[0][0]*scale_val} {cell[0][1]*scale_val} {cell[0][2]*scale_val}\n"
                 lines[i + 2] = f"{cell[1][0]*scale_val} {cell[1][1]*scale_val} {cell[1][2]*scale_val}\n"
                 lines[i + 3] = f"{cell[2][0]*scale_val} {cell[2][1]*scale_val} {cell[2][2]*scale_val}\n"
+        if not has_rho and wfc_idx is not None:
+            lines.insert(wfc_idx + 1, f"    ecutrho = {ecutwfc_i * rho_mult},\n")
         lines = _replace_qe_kpoints_card(lines, kpoints)
 
         lines = _scale_qe_atomic_positions(lines, scale_val)

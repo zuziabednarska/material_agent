@@ -254,10 +254,26 @@ def _has_converged_pwo_in_dir(working_dir: Optional[str]) -> bool:
     return False
 
 
+_NO_SUBMIT_RE = re.compile(
+    r"\b(?:do\s+not|don't|without|never|skip)\s+(?:submit\w*|run\w*|execut\w*)\b"
+    r"|\bno\s+slurm\b",
+    re.IGNORECASE,
+)
+
+
 def _is_script_only_task(user_input: Optional[str]) -> bool:
-    """Return True when the user asked only to generate an input script without running HPC jobs."""
+    """Return True when the user asked only to generate input script(s) without running HPC jobs."""
     if not user_input:
         return False
+    if _SCRIPT_GENERATION_RE.search(user_input) and _NO_SUBMIT_RE.search(user_input):
+        if not (
+            _LATTICE_CONSTANT_TASK_RE.search(user_input)
+            or _OPTIMAL_CONVERGENCE_TASK_RE.search(user_input)
+            or _ADSORPTION_ENERGY_TASK_RE.search(user_input)
+            or _BEEF_UNCERTAINTY_TASK_RE.search(user_input)
+            or _is_convergence_debug_task(user_input)
+        ):
+            return True
     return bool(
         _SCRIPT_GENERATION_RE.search(user_input)
         and not _EXECUTION_OR_ANALYSIS_TASK_RE.search(user_input)
@@ -265,9 +281,21 @@ def _is_script_only_task(user_input: Optional[str]) -> bool:
 
 
 
+_VALID_ELEMENT_SYMBOLS = {
+    "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+    "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar",
+    "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
+    "Ga", "Ge", "As", "Se", "Br", "Kr",
+    "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd",
+    "In", "Sn", "Sb", "Te", "I", "Xe",
+    "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy",
+    "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au",
+    "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn",
+    "Fr", "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu",
+}
+
 _MULTI_CRYSTAL_LINE_RE = re.compile(
-    r"(?:^|\n)\s*([A-Z][a-z]?)\s*\(\s*(bcc|fcc|hcp|sc|dia|diamond|bct|cubic)\s*\)(?:\s+([0-9]+(?:\.[0-9]+)?))?",
-    re.IGNORECASE,
+    r"(?:^|\n)\s*([A-Z][a-z]?)\s*\(\s*(?i:bcc|fcc|hcp|sc|dia|diamond|bct|cubic)\s*\)(?:\s+([0-9]+(?:\.[0-9]+)?))?"
 )
 
 
@@ -279,10 +307,15 @@ def _extract_requested_lattice_systems(user_input: Optional[str]) -> List[tuple]
     seen = set()
     for m in _MULTI_CRYSTAL_LINE_RE.finditer(user_input):
         el = m.group(1)
-        lat = m.group(2).lower()
+        if el not in _VALID_ELEMENT_SYMBOLS:
+            continue
+        m_lat = re.search(r"\(\s*(bcc|fcc|hcp|sc|dia|diamond|bct|cubic)\s*\)", m.group(0), re.IGNORECASE)
+        if not m_lat:
+            continue
+        lat = m_lat.group(1).lower()
         if lat == "dia":
             lat = "diamond"
-        a_val = m.group(3) or ""
+        a_val = m.group(2) or ""
         key = (el, lat)
         if key not in seen:
             seen.add(key)
@@ -431,7 +464,7 @@ def _validate_supervisor_action(
                                 + f") — call init_structure_data('{_nxt_el}', '{_nxt_lat}', {_nxt_a or 4.0})."
                             )
                     _wrong_lats = [
-                        wl for wl in ("bcc", "fcc", "diamond", "hcp", "sc")
+                        wl for wl in ("bcc", "fcc", "diamond", "hcp", "sc", "bct")
                         if wl != _exp_lat and re.search(rf"(?:\b|[-_]){wl}(?:\b|[-_.])", first_step_text, re.IGNORECASE)
                     ]
                     if _wrong_lats and not re.search(rf"(?:\b|[-_]){_exp_lat}(?:\b|[-_.])", first_step_text, re.IGNORECASE):
@@ -531,8 +564,19 @@ def _validate_supervisor_action(
                 f for f in existing_structs
                 if "substrate" in f.lower() or "surface" in f.lower() or "slab" in f.lower()
             ]
+            _surf_facet_m = re.search(r"\b([A-Z][a-z]?)\s*\(\s*(\d{3,4})\s*\)", first_step_text)
+            _creating_distinct_surface = False
+            if _surf_facet_m:
+                _req_surf_el = _surf_facet_m.group(1).lower()
+                _req_surf_fac = _surf_facet_m.group(2)
+                if not any(
+                    (_req_surf_el in f.lower() and _req_surf_fac in f.lower())
+                    for f in existing_surface_structs
+                ):
+                    _creating_distinct_surface = True
             if (
                 existing_surface_structs
+                and not _creating_distinct_surface
                 and re.search(
                     r"\b(?:create|build|generate|init(?:ialize)?|verify|confirm|ensure|check|locate)\b[^.\n]{0,120}\b(?:surface|slab|supercell|substrate)\b",
                     first_step_text,
@@ -560,7 +604,7 @@ def _validate_supervisor_action(
                     first_step_text,
                 )
             )
-            _step_lat_m = re.search(r"\b(bcc|fcc|diamond|hcp|sc)\b", first_step_text, re.IGNORECASE)
+            _step_lat_m = re.search(r"\b(bcc|fcc|diamond|hcp|sc|bct)\b", first_step_text, re.IGNORECASE)
             _creating_new_lattice = False
             if _step_lat_m and len(_step_els) == 1:
                 _el_only = next(iter(_step_els))
@@ -615,9 +659,16 @@ def _validate_supervisor_action(
                         "directory yet. You MUST complete the required relaxations and call "
                         "calculate_formation_E (via DFT_Agent) before returning action_type='response'."
                     )
-                # First-principles accuracy gate: ensure adsorption slab used DFT-computed bulk a_DFT
-                # and all adsorption_energies.json entries have consistent plane-wave cutoffs.
-                if not os.path.isfile(os.path.join(working_dir, "lattice_constant.json")):
+                # First-principles accuracy gate: ensure elemental adsorption slabs used DFT-computed
+                # bulk a_DFT (skip when user explicitly studies a pre-provided multi-element alloy/oxide slab).
+                _is_prebuilt_multi_slab = bool(
+                    re.search(
+                        r"\b(?:multi-?element|alloy|oxide|cu3au|tio2|provided\s+in\s+the\s+working\s+directory|existing\s+slab)\b",
+                        user_input,
+                        re.IGNORECASE,
+                    )
+                )
+                if not _is_prebuilt_multi_slab and not os.path.isfile(os.path.join(working_dir, "lattice_constant.json")):
                     raise ValueError(
                         "First-principles self-consistency error: 'lattice_constant.json' is missing, "
                         "meaning the substrate slab was NOT built from a DFT-computed equilibrium bulk lattice constant a_DFT! "
@@ -755,12 +806,24 @@ def _validate_supervisor_action(
             missing = []
             uninspected = []
             seen_basenames = {os.path.basename(f) for f in (seen_files or set())}
+            walk_rel_lower = set()
+            walk_base_lower = set()
+            for _r, _ds, _fs in os.walk(working_dir):
+                _ds[:] = [d for d in _ds if not d.startswith(".") and d not in {"out", "__pycache__"}]
+                for _fn in _fs:
+                    _rel = os.path.relpath(os.path.join(_r, _fn), working_dir).replace("\\", "/").lower()
+                    walk_rel_lower.add(_rel)
+                    walk_base_lower.add(_fn.lower())
             for raw_name in mentioned:
-                norm_name = raw_name.lstrip("./")
+                norm_name = raw_name.lstrip("./").replace("\\", "/")
                 base_name = os.path.basename(norm_name)
-                exists_direct = os.path.isfile(os.path.join(working_dir, norm_name))
-                exists_base = os.path.isfile(os.path.join(working_dir, base_name))
-                if not exists_direct and not exists_base:
+                exists_any = (
+                    os.path.isfile(os.path.join(working_dir, norm_name))
+                    or os.path.isfile(os.path.join(working_dir, base_name))
+                    or norm_name.lower() in walk_rel_lower
+                    or base_name.lower() in walk_base_lower
+                )
+                if not exists_any:
                     if raw_name not in missing:
                         missing.append(raw_name)
                 elif allow_read_files and base_name.lower().endswith((".pwi", ".pwo")):
@@ -827,7 +890,7 @@ def _canvas_has_valid_structure_for_element(
     if not canvas_dict or not working_dir or not element:
         return False
     el_low = element.lower()
-    expected_nat = {"bcc": 2, "fcc": 4, "diamond": 8}.get((lattice or "").lower())
+    expected_nat = _EXPECTED_CUBIC_NAT.get((lattice or "").lower())
     for k, v in canvas_dict.items():
         if not isinstance(v, str) or not v.lower().endswith(".xyz"):
             continue
@@ -836,7 +899,7 @@ def _canvas_has_valid_structure_for_element(
             continue
         if lattice and lattice.lower() not in base.lower() and lattice.lower() not in str(k).lower():
             # Only require lattice substring if filename explicitly encodes another lattice
-            if any(other in base.lower() for other in ("bcc", "fcc", "dia", "diamond", "hcp")):
+            if any(other in base.lower() for other in ("bcc", "fcc", "dia", "diamond", "hcp", "bct", "sc")):
                 continue
         fpath = v if os.path.isabs(v) else os.path.join(working_dir, v)
         if not os.path.isfile(fpath):
@@ -1102,8 +1165,16 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             "NEVER pass invalid QE parameters like gpu=false or mixing_mode='rmm-diis'! "
             "(4) Submit via HPC_Agent, then inspect the converged .pwo via action_type='read_files' before FINISH.]"
         )
+    _is_prebuilt_multi_live = bool(
+        re.search(
+            r"\b(?:multi-?element|alloy|oxide|cu3au|tio2|provided\s+in\s+the\s+working\s+directory|existing\s+slab)\b",
+            user_in_live,
+            re.IGNORECASE,
+        )
+    )
     if (
         not _is_convergence_debug_task(user_in_live)
+        and not _is_prebuilt_multi_live
         and re.search(r"\badsor[bp]", user_in_live, re.IGNORECASE)
         and var.my_WORKING_DIRECTORY
         and not os.path.isfile(os.path.join(var.my_WORKING_DIRECTORY, "lattice_constant.json"))
@@ -1244,8 +1315,21 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
         if has_ads_relax and var.my_WORKING_DIRECTORY:
             if not any("clean_slab" in str(j).lower() for j in all_known_jobs):
                 missing_refs.append("clean_slab_relax.pwi")
-            if not any(("co_isolated" in str(j).lower() or "co_relax" in str(j).lower()) for j in all_known_jobs):
-                missing_refs.append("CO_isolated_relax.pwi")
+            _ads_dir_ref = os.path.join(var.my_WORKING_DIRECTORY, "adsorbates")
+            _ads_stem_ref = "CO"
+            if os.path.isdir(_ads_dir_ref):
+                _ads_files_ref = sorted(f for f in os.listdir(_ads_dir_ref) if f.lower().endswith(".traj"))
+                if _ads_files_ref:
+                    _ads_stem_ref = os.path.splitext(_ads_files_ref[0])[0].replace("_isolated", "")
+            _has_isolated_ref = any(
+                (
+                    "isolated" in str(j).lower()
+                    or re.search(rf"^{re.escape(_ads_stem_ref)}[_-](?:isolated|gas|mol|relax)", os.path.basename(str(j)), re.IGNORECASE)
+                )
+                for j in all_known_jobs
+            )
+            if not _has_isolated_ref:
+                missing_refs.append(f"{_ads_stem_ref}_isolated_relax.pwi")
         if missing_refs:
             canvas_state += (
                 f"\n[ALERT: ready_to_run_job_list has {len(pending_jobs)} adsorbate relaxation(s), but reference "

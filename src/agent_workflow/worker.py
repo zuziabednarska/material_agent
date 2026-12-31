@@ -323,7 +323,12 @@ STRICT SCOPE RULE:
     final_worker_text = str(agent_response["messages"][-1].content or "")
     if name == "HPC_Agent" and _HPC_SUBMIT_STEP_RE.search(str(task.step or "")):
         remaining_ready = list(CANVAS.canvas.get("ready_to_run_job_list") or [])
-        if remaining_ready and "job failed:" not in final_worker_text.lower():
+        _hpc_low = final_worker_text.lower()
+        _hpc_reported_failure = any(
+            tok in _hpc_low
+            for tok in ("job failed:", "did not converge", "not converge", "all jobs failed", "failed (", "regenerate")
+        )
+        if remaining_ready and not _hpc_reported_failure:
             final_worker_text += (
                 f" [SYSTEM VERIFICATION WARNING: CANVAS['ready_to_run_job_list'] still contains "
                 f"{len(remaining_ready)} UNEXECUTED job(s): {remaining_ready}. "

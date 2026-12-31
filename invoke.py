@@ -183,6 +183,17 @@ if __name__ == "__main__":
 
     CANVAS.set_working_directory(WORKING_DIRECTORY)
     if getattr(args, "working_dir", None):
+        try:
+            from src.agent_workflow.supervisor import (
+                _extract_requested_lattice_systems as _resume_extract_systems,
+                _is_convergence_debug_task as _resume_is_debug,
+            )
+            _resume_is_multi = len(_resume_extract_systems(selected_task)) >= 2
+            _resume_is_dbg = _resume_is_debug(selected_task)
+        except Exception:
+            _resume_is_multi = False
+            _resume_is_dbg = False
+
         _existing_lc = os.path.join(WORKING_DIRECTORY, "lattice_constant.json")
         if os.path.isfile(_existing_lc):
             try:
@@ -195,7 +206,7 @@ if __name__ == "__main__":
                 print(f"[Resume] Warning: could not preload lattice_constant.json: {_exc}")
 
         _existing_conv_sum = os.path.join(WORKING_DIRECTORY, "convergence_summary.json")
-        if os.path.isfile(_existing_conv_sum):
+        if not _resume_is_multi and not _resume_is_dbg and os.path.isfile(_existing_conv_sum):
             try:
                 with open(_existing_conv_sum, "r", encoding="utf-8") as _csf:
                     _cs_data = json.load(_csf)
@@ -343,7 +354,7 @@ if __name__ == "__main__":
         "working_dir": WORKING_DIRECTORY,
         "save_dialogue": save_dialogue,
     }
-    with open(os.path.join(WORKING_DIRECTORY, "run_metadata.json"), "w") as f:
+    with open(os.path.join(WORKING_DIRECTORY, "run_metadata.json"), "w", encoding="utf-8") as f:
         json.dump(run_metadata, f, indent=2)
 
     graph = create_graph(config)
@@ -353,10 +364,10 @@ if __name__ == "__main__":
     print(f"Start, saving all run logs and artifacts to: {WORKING_DIRECTORY}")
     session_start = time.time()
 
-    with open(log_filename, "a") as log_file:
+    with open(log_filename, "a", encoding="utf-8") as log_file:
         log_file.write(f"=== Session started at {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n\n")
         if save_dialogue:
-            with open(f"{WORKING_DIRECTORY}/his.txt", "a") as f:
+            with open(f"{WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                 f.write(f"=== Session started at {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n\n")
 
         try:
@@ -371,7 +382,7 @@ if __name__ == "__main__":
                     print(s)
                     print("----")
                     if save_dialogue:
-                        with open(f"{WORKING_DIRECTORY}/his.txt", "a") as f:
+                        with open(f"{WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                             f.write(repr(s) + "\n")
                             f.write("----\n")
 
@@ -389,7 +400,7 @@ if __name__ == "__main__":
             log_file.flush()
 
             if save_dialogue:
-                with open(f"{WORKING_DIRECTORY}/his.txt", "a") as f:
+                with open(f"{WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                     f.write(summary_text + "\n")
                     f.write(f"=== Session ended at {time.strftime('%Y-%m-%d %H:%M:%S')} ===\n\n")
 
@@ -403,7 +414,7 @@ if __name__ == "__main__":
                 "duration_seconds": round(duration_seconds, 2),
                 **usage_summary,
             }
-            with open(os.path.join(WORKING_DIRECTORY, "token_usage.json"), "w") as f:
+            with open(os.path.join(WORKING_DIRECTORY, "token_usage.json"), "w", encoding="utf-8") as f:
                 json.dump(token_report, f, indent=2)
 
     print(f"End, all run logs and artifacts saved in: {WORKING_DIRECTORY}")

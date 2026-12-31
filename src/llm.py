@@ -87,9 +87,9 @@ def get_llm(config: Dict[str, Any], role: str = "default") -> ChatOpenAI:
         )
 
     raw_temp = config.get("LLM_TEMPERATURE")
-    temperature = float(0.0 if raw_temp is None else raw_temp)
+    temperature = float(0.0 if (raw_temp is None or str(raw_temp).strip() == "") else raw_temp)
     raw_retries = config.get("LLM_MAX_RETRIES")
-    max_retries = int(8 if raw_retries is None else raw_retries)
+    max_retries = int(8 if (raw_retries is None or str(raw_retries).strip() == "") else raw_retries)
     reasoning_effort = config.get("LLM_REASONING_EFFORT")
     timeout = config.get("LLM_TIMEOUT")
     max_tokens = config.get("LLM_MAX_TOKENS")

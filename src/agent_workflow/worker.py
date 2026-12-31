@@ -103,7 +103,7 @@ class SingleToolNode(ToolNode):
             )
             print(notice)
             if var.my_SAVE_DIALOGUE and var.my_WORKING_DIRECTORY:
-                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                     f.write(notice + "\n")
             for tc in tool_calls[1:]:
                 outputs.append(
@@ -135,11 +135,11 @@ def print_stream(s, agent_name: str = "Worker"):
     if "messages" not in s:
         print("#################")
         if var.my_SAVE_DIALOGUE:
-            with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+            with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                 f.write("#################\n")
         print(s)
         if var.my_SAVE_DIALOGUE:
-            with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+            with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                 f.write(repr(s))
                 f.write("\n")
     else:
@@ -147,19 +147,19 @@ def print_stream(s, agent_name: str = "Worker"):
         if isinstance(message, tuple):
             print(message)
             if var.my_SAVE_DIALOGUE:
-                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                     f.write(repr(message))
                     f.write("\n")
         else:
             record_token_usage(message, agent_name=agent_name, log_to_history=True)
             message.pretty_print()
             if var.my_SAVE_DIALOGUE:
-                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                     f.write(message.pretty_repr())
                     f.write("\n")
     print()
     if var.my_SAVE_DIALOGUE:
-        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
             f.write("\n")
 
 
@@ -201,14 +201,14 @@ def worker_agent_node(state, agent, name, past_steps_list):
 
     print(f"Agent {name} is processing!!!!!")
     if var.my_SAVE_DIALOGUE:
-        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
             f.write(f"Agent {name} is processing!!!!!\n")
 
     plan = state["plan"]
     plan_str = "\n".join(f"{i+1}. {step.step}" for i, step in enumerate(plan))
     print(plan_str)
     if var.my_SAVE_DIALOGUE:
-        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
             f.write(plan_str)
             f.write("\n")
 
@@ -250,7 +250,7 @@ STRICT SCOPE RULE:
 
     print(task_formatted)
     if var.my_SAVE_DIALOGUE:
-        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
             f.write(task_formatted)
             f.write("\n")
 
@@ -282,7 +282,7 @@ STRICT SCOPE RULE:
                 )
                 print(_warn)
                 if var.my_SAVE_DIALOGUE and var.my_WORKING_DIRECTORY:
-                    with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                    with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                         f.write(_warn + "\n")
                 current_task_prompt = (
                     task_formatted
@@ -301,7 +301,7 @@ STRICT SCOPE RULE:
             )
             print(f"[{name}] {rec_msg}")
             if var.my_SAVE_DIALOGUE and var.my_WORKING_DIRECTORY:
-                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                     f.write(f"[{name}] {rec_msg}\n")
             past_steps_list.append(myStep(step=rec_msg, agent=name))
             return {
@@ -322,7 +322,7 @@ STRICT SCOPE RULE:
             )
             print(retry_msg)
             if var.my_SAVE_DIALOGUE and var.my_WORKING_DIRECTORY:
-                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                     f.write(retry_msg + "\n")
             if attempt >= MAX_WORKER_TOOL_RETRIES:
                 raise

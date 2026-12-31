@@ -1087,7 +1087,7 @@ def _invoke_supervisor_with_retry(
             )
             print(retry_msg)
             if var.my_SAVE_DIALOGUE and var.my_WORKING_DIRECTORY:
-                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                     f.write(retry_msg + "\n")
             if attempt >= MAX_SUPERVISOR_SCHEMA_RETRIES:
                 raise
@@ -1163,12 +1163,12 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
 
     print("supervisor is processing!!!!!")
     if var.my_SAVE_DIALOGUE:
-        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
             f.write("supervisor is processing!!!!!\n")
 
     print(state)
     if var.my_SAVE_DIALOGUE:
-        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
             f.write(str(state))
             f.write("\n")
 
@@ -1479,7 +1479,7 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             )
             print(inspect_log)
             if var.my_SAVE_DIALOGUE:
-                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                     f.write(inspect_log + "\n")
 
             used_chars = sum(len(s) for s in inspected_sections)
@@ -1532,7 +1532,7 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
                 section = f"--- File: {resolved_fname} ---\n{content}\n--- End File: {resolved_fname} ---"
                 inspected_sections.append(section)
                 if var.my_SAVE_DIALOGUE:
-                    with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                    with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                         f.write(section + "\n")
 
             for key in req_keys:
@@ -1546,7 +1546,7 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
                 section = f"--- CANVAS['{key}'] ---\n{value}\n--- End CANVAS['{key}'] ---"
                 inspected_sections.append(section)
                 if var.my_SAVE_DIALOGUE:
-                    with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                    with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
                         f.write(section + "\n")
             continue
 

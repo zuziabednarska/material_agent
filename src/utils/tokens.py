@@ -97,7 +97,7 @@ def record_token_usage(message: Any, agent_name: str, log_to_history: bool = Tru
     )
     print(line)
     if log_to_history and var.my_SAVE_DIALOGUE and var.my_WORKING_DIRECTORY:
-        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+        with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a", encoding="utf-8") as f:
             f.write(line + "\n")
 
     return entry

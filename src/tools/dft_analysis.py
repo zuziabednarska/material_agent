@@ -492,7 +492,7 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
     json_file = os.path.join(WORKING_DIRECTORY, 'lattice_constant.json')
     lc_dict = {}
     if os.path.exists(json_file):
-        with open(json_file, "r") as file:
+        with open(json_file, "r", encoding="utf-8") as file:
             try:
                 lc_dict = json.load(file)
             except Exception:
@@ -507,7 +507,7 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
         "jobs": [p[2] for p in pairs],
     }
 
-    with open(json_file, "w") as file:
+    with open(json_file, "w", encoding="utf-8") as file:
         json.dump(lc_dict, file, indent=2)
     CANVAS.write("lattice_constants", lc_dict, overwrite=True)
 

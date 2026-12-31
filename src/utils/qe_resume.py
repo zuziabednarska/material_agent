@@ -29,7 +29,7 @@ import sys
 _BOHR_TO_ANGSTROM = 0.529177210903
 
 _POS_BLOCK_RE = re.compile(
-    r"ATOMIC_POSITIONS\s*(?:\(([^)]+)\)|([A-Za-z_]+))[^\n]*\n((?:\s*[A-Za-z]{1,2}\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+[^\n]*\n)+)"
+    r"ATOMIC_POSITIONS\s*(?:\(([^)]+)\)|([A-Za-z_]+))[^\n]*\n((?:\s*[A-Za-z]{1,2}[A-Za-z0-9_-]{0,4}\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+[^\n]*\n)+)"
 )
 _CELL_BLOCK_RE = re.compile(
     r"CELL_PARAMETERS\s*(?:\(([^)]+)\)|([A-Za-z_=\s0-9.]+))?\s*\n((?:\s*[-0-9.eEdD+]+\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+[^\n]*\n){3})"

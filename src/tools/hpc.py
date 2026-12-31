@@ -370,7 +370,8 @@ def _wrap_relax_script_with_auto_resume(
     clean GPU VRAM (up to ``max_rounds`` rounds inside the same SLURM allocation).
     """
     try:
-        pwi_txt = open(pwi_path, "r", encoding="utf-8", errors="replace").read()
+        with open(pwi_path, "r", encoding="utf-8", errors="replace") as _pfh:
+            pwi_txt = _pfh.read()
     except OSError:
         return submission_script
     m_calc = re.search(r'calculation\s*=\s*["\']([^"\']+)["\']', pwi_txt, re.IGNORECASE)

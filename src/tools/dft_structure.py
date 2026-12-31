@@ -270,7 +270,7 @@ def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure
 
     if not isinstance(mySites, list) or not mySites:
         return "Invalid mySites: must be a non-empty list of [x, y] site coordinates (e.g., [[1.386, 0.800]])."
-    if len(mySites) > 1 and re.search(r"(?:fcc|hcp|ontop|on_top|bridge|0deg|90deg|180deg|up|down)", clean_out, re.IGNORECASE):
+    if len(mySites) > 1 and re.search(r"(?:fcc|hcp|ontop|on_top|bridge|shortbridge|longbridge|hollow|0deg|90deg|180deg|up|down)", clean_out, re.IGNORECASE):
         return (
             f"Coverage mismatch: filename '{clean_out}' describes a single-site adsorption configuration "
             f"(1/4 ML = 1 adsorbate per 2x2 slab), but mySites contains {len(mySites)} sites ({mySites})! "
@@ -836,7 +836,8 @@ def write_QE_script_w_ASE(
         _pwo_converged = False
         if os.path.isfile(_cand_pwo):
             try:
-                _pwo_txt = open(_cand_pwo, "r", encoding="utf-8", errors="ignore").read()
+                with open(_cand_pwo, "r", encoding="utf-8", errors="ignore") as _pwo_fh:
+                    _pwo_txt = _pwo_fh.read()
                 _pwo_converged = ("JOB DONE." in _pwo_txt and "convergence NOT achieved" not in _pwo_txt)
             except OSError:
                 _pwo_converged = False
@@ -892,7 +893,12 @@ def write_QE_script_w_ASE(
     fname_lower = fname_base.lower()
     extra_elements = [el for el in listofElements if el not in present_elements]
     has_vacuum_axis = any(_detect_vacuum_axes(atoms))
-    looks_like_slab = bool(re.search(r"(?:slab|surface|substrate|pt111|pt_111|_pt\b|\bpt_|fcc|ontop|on_top|bridge|hcp)", fname_lower)) and (has_vacuum_axis or nat >= 8)
+    looks_like_slab = bool(
+        re.search(
+            r"(?:slab|surface|substrate|(?:^|[_-])(?:[a-z]{1,2}_?(?:100|110|111|210|211|311|0001))(?=$|[_.-])|fcc|ontop|on_top|bridge|shortbridge|longbridge|hollow|hcp)",
+            fname_lower,
+        )
+    ) and (has_vacuum_axis or nat >= 8)
     # Match CO case-sensitively (uppercase 'CO') so elemental cobalt bulk ('Co_hcp_scf.pwi') never collides with CO adsorbate.
     looks_like_adsorbate = bool(
         re.search(r"(?:adsorb|with_|mol|gas|isolated)", fname_lower)
@@ -946,7 +952,7 @@ def write_QE_script_w_ASE(
     }
     input_looks_adsorbed = (
         in_real in adsorbed_canvas_paths
-        or bool(re.search(r"(?:_fcc_|_ontop_|_on_top_|_bridge_|_hcp_|_adsorb|with_)", in_base_low))
+        or bool(re.search(r"(?:_fcc_|_ontop_|_on_top_|_bridge_|_shortbridge_|_longbridge_|_hollow_|_hcp_|_adsorb|with_)", in_base_low))
         or bool(re.search(r"(?:^|[_-])CO(?:$|[_.-])", os.path.basename(tmpinputAtomsDir)))
     )
     if looks_like_clean_slab and ntyp > 1 and input_looks_adsorbed:
@@ -1142,18 +1148,30 @@ def write_QE_script_w_ASE(
                     if isinstance(hv, dict):
                         param_kind = str(hk).strip().upper()
                         for orb_key, u_val in hv.items():
-                            hubbard_lines.append(f"{param_kind} {orb_key} {float(u_val)}")
+                            try:
+                                u_num = float(u_val)
+                            except (TypeError, ValueError):
+                                return f"Invalid Hubbard parameter value for '{orb_key}': {u_val!r} (expected numeric eV)."
+                            hubbard_lines.append(f"{param_kind} {orb_key} {u_num}")
                     else:
-                        hubbard_lines.append(f"U {hk} {float(hv)}")
+                        try:
+                            u_num = float(hv)
+                        except (TypeError, ValueError):
+                            return f"Invalid Hubbard parameter value for '{hk}': {hv!r} (expected numeric eV)."
+                        hubbard_lines.append(f"U {hk} {u_num}")
             continue
         m_hu = re.match(r"^hubbard_([uj])\s*\(\s*(\d+)\s*\)$", k_low)
         if m_hu:
             kind = m_hu.group(1).upper()
             sp_idx = int(m_hu.group(2))
             if 1 <= sp_idx <= len(listofElements):
+                try:
+                    u_num = float(v_add)
+                except (TypeError, ValueError):
+                    return f"Invalid {k_str}={v_add!r}: expected numeric value in eV."
                 el_sym = listofElements[sp_idx - 1]
                 orb = _DEFAULT_HUBBARD_ORBITALS.get(el_sym, "3d")
-                hubbard_lines.append(f"{kind} {el_sym}-{orb} {float(v_add)}")
+                hubbard_lines.append(f"{kind} {el_sym}-{orb} {u_num}")
             continue
         sanitized_additional[k_add] = v_add
 
@@ -1162,9 +1180,12 @@ def write_QE_script_w_ASE(
     # passed in input_data) and forces nspin=2 whenever any initial magmom is non-zero.
     # Sync explicit nspin / starting_magnetization settings onto `atoms` before writing.
     atoms_for_write = atoms.copy()
-    merged_spin_cfg = {**slab_defaults, **sanitized_additional}
-    eff_nspin = merged_spin_cfg.get("nspin", 1)
-    eff_noncolin = bool(merged_spin_cfg.get("noncolin", False))
+    merged_spin_cfg_low = {
+        str(k).strip().lower(): v
+        for k, v in {**slab_defaults, **sanitized_additional}.items()
+    }
+    eff_nspin = merged_spin_cfg_low.get("nspin", 1)
+    eff_noncolin = bool(merged_spin_cfg_low.get("noncolin", False))
     try:
         eff_nspin_int = int(eff_nspin)
     except (TypeError, ValueError):
@@ -1180,12 +1201,20 @@ def write_QE_script_w_ASE(
         keys_to_pop = []
         for mk, mv in list(src_dict.items()):
             mk_low = str(mk).strip().lower()
-            if mk_low == "starting_magnetization" and isinstance(mv, dict):
-                for el_k, mag_v in mv.items():
-                    try:
-                        explicit_mag_by_el[str(el_k).strip()] = float(mag_v)
-                    except (TypeError, ValueError):
-                        pass
+            if mk_low == "starting_magnetization":
+                if isinstance(mv, dict):
+                    for el_k, mag_v in mv.items():
+                        try:
+                            explicit_mag_by_el[str(el_k).strip()] = float(mag_v)
+                        except (TypeError, ValueError):
+                            pass
+                elif isinstance(mv, (list, tuple)):
+                    for sp_idx0, mag_v in enumerate(mv):
+                        if sp_idx0 < len(index_species_order):
+                            try:
+                                explicit_mag_by_el[index_species_order[sp_idx0]] = float(mag_v)
+                            except (TypeError, ValueError):
+                                pass
                 keys_to_pop.append(mk)
             else:
                 m_sm = re.match(r"^starting_magnetization\s*\(\s*(\d+)\s*\)$", mk_low)

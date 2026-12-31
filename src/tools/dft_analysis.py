@@ -823,9 +823,10 @@ def analyze_BEEF_result(
     png_path = os.path.join(WORKING_DIRECTORY, "energy_distribution.png")
     json_path = os.path.join(WORKING_DIRECTORY, "beef_analysis.json")
 
+    ads_col_name = ref_atoms[1].get_chemical_formula() if ref_atoms and len(ref_atoms) > 1 else "adsorbate"
     energy_dict = {
         "clean": slab_e,
-        "CO": adsorbate_e,
+        ads_col_name: adsorbate_e,
         "ontop": ontop_e,
         "fcc": fcc_e,
         "E_ads_ontop_eV": ontop_formation,

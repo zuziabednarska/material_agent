@@ -57,7 +57,25 @@ def _step_word_jaccard(text_a: str, text_b: str) -> float:
     return len(words_a & words_b) / len(words_a | words_b)
 
 
-_CONFIG_SITE_RE = re.compile(r"(?:^|[^a-z])(fcc|hcp|ontop|on-top|top|bridge)(?:$|[^a-z])", re.IGNORECASE)
+_VALID_ELEMENT_SYMBOLS = {
+    "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
+    "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar",
+    "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
+    "Ga", "Ge", "As", "Se", "Br", "Kr",
+    "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd",
+    "In", "Sn", "Sb", "Te", "I", "Xe",
+    "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy",
+    "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au",
+    "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn",
+    "Fr", "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu",
+}
+_ELEMENT_SYMBOL_RE = re.compile(
+    r"\b(" + "|".join(sorted(_VALID_ELEMENT_SYMBOLS, key=len, reverse=True)) + r")\b"
+)
+_CONFIG_SITE_RE = re.compile(
+    r"(?:^|[^a-z])(fcc|hcp|ontop|on-top|top|bridge|shortbridge|longbridge|hollow)(?:$|[^a-z])",
+    re.IGNORECASE,
+)
 _CONFIG_ORIENT_RE = re.compile(
     r"(?:(?<![0-9])(0|90|180|270)(?:deg|°|\b|(?=[_.-]))|(?:^|[^a-z])(up|upright|down|inverted|horizontal|vertical|c-down|c_down|o-down|o_down|flat|tilted)(?:$|[^a-z]))",
     re.IGNORECASE,
@@ -86,9 +104,8 @@ def _steps_differ_in_config_target(text_a: str, text_b: str) -> bool:
     files_b = {m.lower() for m in _ARTIFACT_FILENAME_RE.findall(text_b or "")}
     if (files_a or files_b) and files_a != files_b:
         return True
-    _el_re = re.compile(r"\b(Li|Na|K|Rb|Cs|Be|Mg|Ca|Sr|Ba|Sc|Ti|V|Cr|Mn|Fe|Co|Ni|Cu|Zn|Ga|Ge|Y|Zr|Nb|Mo|Ru|Rh|Pd|Ag|Cd|In|Sn|Ta|W|Re|Os|Ir|Pt|Au|Al|Si|Pb|C)\b")
-    els_a = set(_el_re.findall(text_a or ""))
-    els_b = set(_el_re.findall(text_b or ""))
+    els_a = set(_ELEMENT_SYMBOL_RE.findall(text_a or ""))
+    els_b = set(_ELEMENT_SYMBOL_RE.findall(text_b or ""))
     if (els_a or els_b) and els_a != els_b:
         return True
     return False
@@ -246,7 +263,8 @@ def _has_converged_pwo_in_dir(working_dir: Optional[str]) -> bool:
         if not fn.lower().endswith(".pwo"):
             continue
         try:
-            txt = open(os.path.join(working_dir, fn), "r", encoding="utf-8", errors="ignore").read()
+            with open(os.path.join(working_dir, fn), "r", encoding="utf-8", errors="ignore") as _fh:
+                txt = _fh.read()
         except OSError:
             continue
         if "JOB DONE." in txt and "convergence has been achieved" in txt and "convergence NOT achieved" not in txt:
@@ -280,19 +298,6 @@ def _is_script_only_task(user_input: Optional[str]) -> bool:
     )
 
 
-
-_VALID_ELEMENT_SYMBOLS = {
-    "H", "He", "Li", "Be", "B", "C", "N", "O", "F", "Ne",
-    "Na", "Mg", "Al", "Si", "P", "S", "Cl", "Ar",
-    "K", "Ca", "Sc", "Ti", "V", "Cr", "Mn", "Fe", "Co", "Ni", "Cu", "Zn",
-    "Ga", "Ge", "As", "Se", "Br", "Kr",
-    "Rb", "Sr", "Y", "Zr", "Nb", "Mo", "Tc", "Ru", "Rh", "Pd", "Ag", "Cd",
-    "In", "Sn", "Sb", "Te", "I", "Xe",
-    "Cs", "Ba", "La", "Ce", "Pr", "Nd", "Pm", "Sm", "Eu", "Gd", "Tb", "Dy",
-    "Ho", "Er", "Tm", "Yb", "Lu", "Hf", "Ta", "W", "Re", "Os", "Ir", "Pt", "Au",
-    "Hg", "Tl", "Pb", "Bi", "Po", "At", "Rn",
-    "Fr", "Ra", "Ac", "Th", "Pa", "U", "Np", "Pu",
-}
 
 _MULTI_CRYSTAL_LINE_RE = re.compile(
     r"(?:^|\n)\s*([A-Z][a-z]?)\s*\(\s*(?i:bcc|fcc|hcp|sc|dia|diamond|bct|cubic)\s*\)(?:\s+([0-9]+(?:\.[0-9]+)?))?"
@@ -365,6 +370,32 @@ def _get_completed_lattice_elements(
     except Exception:
         pass
     return completed
+
+
+_MULTI_SPECIES_SLAB_RE = re.compile(
+    r"\b(?:multi-?element|multi-?species|alloy|oxide|nitride|carbide|sulfide|chalcogenide|perovskite|"
+    r"provided\s+in\s+the\s+working\s+directory|existing\s+slab)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_multi_species_or_prebuilt_slab_task(user_input: Optional[str], working_dir: Optional[str]) -> bool:
+    """Return True if the adsorption task targets a multi-species compound/alloy/oxide or pre-provided slab."""
+    if user_input and _MULTI_SPECIES_SLAB_RE.search(user_input):
+        return True
+    if working_dir and os.path.isdir(working_dir):
+        # Physically detect an existing clean slab with >= 2 chemical species (e.g. clean_slab_relax.pwi)
+        for fn in os.listdir(working_dir):
+            if "clean" in fn.lower() and fn.lower().endswith(".pwi"):
+                fpath = os.path.join(working_dir, fn)
+                try:
+                    with open(fpath, "r", encoding="utf-8", errors="ignore") as fh:
+                        m_ntyp = re.search(r"\bntyp\s*=\s*(\d+)", fh.read(), re.IGNORECASE)
+                    if m_ntyp and int(m_ntyp.group(1)) >= 2:
+                        return True
+                except OSError:
+                    pass
+    return False
 
 
 def _has_completed_vcrelax_output(working_dir: str) -> bool:
@@ -598,12 +629,7 @@ def _validate_supervisor_action(
                 re.split(r"[-_.]", os.path.basename(f))[0]
                 for f in existing_structs
             }
-            _step_els = set(
-                re.findall(
-                    r"\b(H|Li|Be|B|C|N|O|F|Na|Mg|Al|Si|P|S|Cl|K|Ca|Sc|Ti|V|Cr|Mn|Fe|Co|Ni|Cu|Zn|Ga|Ge|As|Se|Rb|Sr|Y|Zr|Nb|Mo|Ru|Rh|Pd|Ag|Cd|In|Sn|Sb|Te|I|Cs|Ba|La|Ce|Hf|Ta|W|Re|Os|Ir|Pt|Au|Tl|Pb|Bi|U)\b",
-                    first_step_text,
-                )
-            )
+            _step_els = set(_ELEMENT_SYMBOL_RE.findall(first_step_text))
             _step_lat_m = re.search(r"\b(bcc|fcc|diamond|hcp|sc|bct)\b", first_step_text, re.IGNORECASE)
             _creating_new_lattice = False
             if _step_lat_m and len(_step_els) == 1:
@@ -660,14 +686,8 @@ def _validate_supervisor_action(
                         "calculate_formation_E (via DFT_Agent) before returning action_type='response'."
                     )
                 # First-principles accuracy gate: ensure elemental adsorption slabs used DFT-computed
-                # bulk a_DFT (skip when user explicitly studies a pre-provided multi-element alloy/oxide slab).
-                _is_prebuilt_multi_slab = bool(
-                    re.search(
-                        r"\b(?:multi-?element|alloy|oxide|cu3au|tio2|provided\s+in\s+the\s+working\s+directory|existing\s+slab)\b",
-                        user_input,
-                        re.IGNORECASE,
-                    )
-                )
+                # bulk a_DFT (skip when studying a multi-species alloy/oxide/compound slab or pre-provided slab).
+                _is_prebuilt_multi_slab = _is_multi_species_or_prebuilt_slab_task(user_input, working_dir)
                 if not _is_prebuilt_multi_slab and not os.path.isfile(os.path.join(working_dir, "lattice_constant.json")):
                     raise ValueError(
                         "First-principles self-consistency error: 'lattice_constant.json' is missing, "
@@ -679,7 +699,8 @@ def _validate_supervisor_action(
                     multi_json_path = os.path.join(working_dir, "adsorption_energies.json")
                     if os.path.isfile(multi_json_path):
                         try:
-                            ads_data = json.load(open(multi_json_path, "r", encoding="utf-8"))
+                            with open(multi_json_path, "r", encoding="utf-8") as _mjf:
+                                ads_data = json.load(_mjf)
                             configs = ads_data.get("configurations") or []
                             inconsistent = [c.get("system_output") for c in configs if c.get("cutoffs_consistent") is False]
                             if inconsistent:
@@ -906,7 +927,8 @@ def _canvas_has_valid_structure_for_element(
             continue
         if expected_nat is not None:
             try:
-                first_line = open(fpath, "r", encoding="utf-8", errors="ignore").readline().strip()
+                with open(fpath, "r", encoding="utf-8", errors="ignore") as _xf:
+                    first_line = _xf.readline().strip()
                 if int(first_line) != expected_nat:
                     continue
             except (OSError, ValueError):
@@ -1165,13 +1187,7 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             "NEVER pass invalid QE parameters like gpu=false or mixing_mode='rmm-diis'! "
             "(4) Submit via HPC_Agent, then inspect the converged .pwo via action_type='read_files' before FINISH.]"
         )
-    _is_prebuilt_multi_live = bool(
-        re.search(
-            r"\b(?:multi-?element|alloy|oxide|cu3au|tio2|provided\s+in\s+the\s+working\s+directory|existing\s+slab)\b",
-            user_in_live,
-            re.IGNORECASE,
-        )
-    )
+    _is_prebuilt_multi_live = _is_multi_species_or_prebuilt_slab_task(user_in_live, var.my_WORKING_DIRECTORY)
     if (
         not _is_convergence_debug_task(user_in_live)
         and not _is_prebuilt_multi_live
@@ -1182,7 +1198,7 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
         fin_live = list(CANVAS.canvas.get("finished_job_list") or [])
         bulk_eos_idxs = [
             i for i, jn in enumerate(fin_live)
-            if isinstance(jn, str) and re.search(r"_(?:0\.9[0-9]*|1\.0[0-9]*|1\.1[0-9]*)\.pwi$", os.path.basename(jn), re.IGNORECASE)
+            if isinstance(jn, str) and re.search(r"_(?:0\.[89][0-9]*|1\.[012][0-9]*)\.pwi$", os.path.basename(jn), re.IGNORECASE)
         ]
         if len(bulk_eos_idxs) >= 3:
             canvas_state += (
@@ -1207,13 +1223,22 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
         clean_surf = CANVAS.canvas.get("clean_surface_path")
         ads_dir = os.path.join(var.my_WORKING_DIRECTORY, "adsorbates")
         ads_trajs = (
-            sorted(f for f in os.listdir(ads_dir) if f.lower().endswith(".traj"))
+            sorted(
+                (f for f in os.listdir(ads_dir) if f.lower().endswith(".traj")),
+                key=lambda fn: os.path.getmtime(os.path.join(ads_dir, fn)),
+                reverse=True,
+            )
             if os.path.isdir(ads_dir)
             else []
         )
+        canvas_ads_paths = [
+            str(v).strip()
+            for k, v in CANVAS.canvas.items()
+            if str(k).startswith("adsorbate_") and isinstance(v, str) and v.strip().lower().endswith(".traj")
+        ]
         ads_rel = (
-            "adsorbates/CO_isolated.traj"
-            if "CO_isolated.traj" in ads_trajs
+            canvas_ads_paths[-1]
+            if canvas_ads_paths
             else (f"adsorbates/{ads_trajs[0]}" if ads_trajs else None)
         )
         if clean_surf and ads_rel:
@@ -1225,13 +1250,9 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
                 and bool(re.search(r"\b180\b", user_in_live))
             )
             if asks_6:
-                is_pt_co = bool(re.search(r"\bPt\b", user_in_live)) and bool(re.search(r"\bCO\b", user_in_live))
-                if is_pt_co:
-                    prefix_lbl = "Pt_CO"
-                else:
-                    surf_el = os.path.normpath(clean_surf).split(os.sep)[0] if clean_surf else "slab"
-                    ads_stem = os.path.splitext(os.path.basename(ads_rel))[0].replace("_isolated", "")
-                    prefix_lbl = f"{surf_el}_{ads_stem}"
+                surf_el = os.path.normpath(clean_surf).split(os.sep)[0] if clean_surf else "slab"
+                ads_stem = os.path.splitext(os.path.basename(ads_rel))[0].replace("_isolated", "")
+                prefix_lbl = f"{surf_el}_{ads_stem}"
                 # Scan all existing combined .traj files on disk (root or surface subdir)
                 existing_comb_basenames = set()
                 for _r, _ds, _fs in os.walk(var.my_WORKING_DIRECTORY):
@@ -1271,7 +1292,7 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             finished_for_eos = list(CANVAS.canvas.get("finished_job_list") or [])
             eos_ready_alert = ""
             for m_el, m_lat, _ in missing_live:
-                el_re = re.compile(rf"^{re.escape(m_el)}(?:[_-]|$).*_(?:0\.9[0-9]*|1\.0[0-9]*|1\.1[0-9]*)\.pwi$", re.IGNORECASE)
+                el_re = re.compile(rf"^{re.escape(m_el)}(?:[_-]|$).*_(?:0\.[89][0-9]*|1\.[012][0-9]*)\.pwi$", re.IGNORECASE)
                 eos_idxs = [i for i, jn in enumerate(finished_for_eos) if isinstance(jn, str) and el_re.search(os.path.basename(jn))]
                 if len(eos_idxs) >= 3:
                     eos_ready_alert = (
@@ -1305,9 +1326,9 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             "any production relaxation or EOS inputs.]"
         )
     if pending_jobs:
-        # Check if an adsorption relaxation batch is missing clean_slab_relax.pwi or CO_isolated_relax.pwi
+        # Check if an adsorption relaxation batch is missing clean_slab_relax.pwi or isolated adsorbate relax
         has_ads_relax = any(
-            re.search(r"(?:fcc|ontop|on_top|bridge|hcp).*relax\.pwi$", str(j), re.IGNORECASE)
+            re.search(r"(?:fcc|ontop|on_top|bridge|shortbridge|longbridge|hollow|hcp).*relax\.pwi$", str(j), re.IGNORECASE)
             for j in pending_jobs
         )
         all_known_jobs = set(pending_jobs) | set(finished_jobs_list)
@@ -1315,21 +1336,37 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
         if has_ads_relax and var.my_WORKING_DIRECTORY:
             if not any("clean_slab" in str(j).lower() for j in all_known_jobs):
                 missing_refs.append("clean_slab_relax.pwi")
-            _ads_dir_ref = os.path.join(var.my_WORKING_DIRECTORY, "adsorbates")
-            _ads_stem_ref = "CO"
-            if os.path.isdir(_ads_dir_ref):
-                _ads_files_ref = sorted(f for f in os.listdir(_ads_dir_ref) if f.lower().endswith(".traj"))
-                if _ads_files_ref:
-                    _ads_stem_ref = os.path.splitext(_ads_files_ref[0])[0].replace("_isolated", "")
+            _ads_stem_ref = None
+            _canvas_ads_vals = [
+                str(v).strip()
+                for k, v in CANVAS.canvas.items()
+                if str(k).startswith("adsorbate_") and isinstance(v, str) and v.strip()
+            ]
+            if _canvas_ads_vals:
+                _ads_stem_ref = os.path.splitext(os.path.basename(_canvas_ads_vals[-1]))[0].replace("_isolated", "")
+            else:
+                _ads_dir_ref = os.path.join(var.my_WORKING_DIRECTORY, "adsorbates")
+                if os.path.isdir(_ads_dir_ref):
+                    _ads_files_ref = sorted(
+                        (f for f in os.listdir(_ads_dir_ref) if f.lower().endswith(".traj")),
+                        key=lambda fn: os.path.getmtime(os.path.join(_ads_dir_ref, fn)),
+                        reverse=True,
+                    )
+                    if _ads_files_ref:
+                        _ads_stem_ref = os.path.splitext(_ads_files_ref[0])[0].replace("_isolated", "")
+            _ads_stem_label = _ads_stem_ref or "adsorbate"
             _has_isolated_ref = any(
                 (
                     "isolated" in str(j).lower()
-                    or re.search(rf"^{re.escape(_ads_stem_ref)}[_-](?:isolated|gas|mol|relax)", os.path.basename(str(j)), re.IGNORECASE)
+                    or (
+                        _ads_stem_ref
+                        and re.search(rf"^{re.escape(_ads_stem_ref)}[_-](?:isolated|gas|mol|relax)", os.path.basename(str(j)), re.IGNORECASE)
+                    )
                 )
                 for j in all_known_jobs
             )
             if not _has_isolated_ref:
-                missing_refs.append(f"{_ads_stem_ref}_isolated_relax.pwi")
+                missing_refs.append(f"{_ads_stem_label}_isolated_relax.pwi")
         if missing_refs:
             canvas_state += (
                 f"\n[ALERT: ready_to_run_job_list has {len(pending_jobs)} adsorbate relaxation(s), but reference "

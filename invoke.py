@@ -194,6 +194,69 @@ if __name__ == "__main__":
             except Exception as _exc:
                 print(f"[Resume] Warning: could not preload lattice_constant.json: {_exc}")
 
+        _existing_conv_sum = os.path.join(WORKING_DIRECTORY, "convergence_summary.json")
+        if os.path.isfile(_existing_conv_sum):
+            try:
+                with open(_existing_conv_sum, "r", encoding="utf-8") as _csf:
+                    _cs_data = json.load(_csf)
+                if (
+                    isinstance(_cs_data, dict)
+                    and _cs_data.get("optimal_kspacing") is not None
+                    and _cs_data.get("optimal_ecutwfc") is not None
+                    and not (
+                        (_cs_data.get("finner_ecut") and float(_cs_data["optimal_ecutwfc"]) < 120)
+                        or (_cs_data.get("finner_kspacing") and float(_cs_data["optimal_kspacing"]) > 0.1)
+                    )
+                ):
+                    CANVAS.write(
+                        "optimal_convergence_params",
+                        {
+                            "kspacing": _cs_data["optimal_kspacing"],
+                            "ecutwfc": _cs_data["optimal_ecutwfc"],
+                            "threshold_meV_per_atom": _cs_data.get("threshold_meV_per_atom", 1.0),
+                            "nat": _cs_data.get("nat"),
+                            "summary_file": "convergence_summary.json",
+                        },
+                        overwrite=True,
+                    )
+                    print(
+                        f"[Resume] Preloaded optimal_convergence_params from convergence_summary.json "
+                        f"(kspacing={_cs_data['optimal_kspacing']}, ecutwfc={_cs_data['optimal_ecutwfc']})"
+                    )
+            except Exception as _exc:
+                print(f"[Resume] Warning: could not preload convergence_summary.json: {_exc}")
+
+        _existing_ads = os.path.join(WORKING_DIRECTORY, "adsorption_energies.json")
+        if os.path.isfile(_existing_ads):
+            try:
+                with open(_existing_ads, "r", encoding="utf-8") as _aef:
+                    _ae_data = json.load(_aef)
+                if isinstance(_ae_data, dict) and _ae_data.get("configurations"):
+                    CANVAS.write("adsorption_energies", _ae_data, overwrite=True)
+                    print(f"[Resume] Preloaded {len(_ae_data['configurations'])} adsorption config(s) from adsorption_energies.json")
+            except Exception as _exc:
+                print(f"[Resume] Warning: could not preload adsorption_energies.json: {_exc}")
+
+        _existing_beef = os.path.join(WORKING_DIRECTORY, "beef_analysis.json")
+        if os.path.isfile(_existing_beef):
+            try:
+                with open(_existing_beef, "r", encoding="utf-8") as _bf:
+                    _b_data = json.load(_bf)
+                if isinstance(_b_data, dict) and _b_data:
+                    CANVAS.write("beef_analysis", _b_data, overwrite=True)
+                    print("[Resume] Preloaded beef_analysis.json")
+            except Exception as _exc:
+                print(f"[Resume] Warning: could not preload beef_analysis.json: {_exc}")
+
+        # Preload clean_surface_path if a generated substrate input.traj exists
+        for _r_res, _ds_res, _fs_res in os.walk(WORKING_DIRECTORY):
+            _ds_res[:] = sorted(d for d in _ds_res if not d.startswith(".") and d != "out")
+            if "input.traj" in _fs_res and "substrate" in os.path.basename(_r_res).lower():
+                _clean_rel = os.path.relpath(os.path.join(_r_res, "input.traj"), WORKING_DIRECTORY)
+                CANVAS.write("clean_surface_path", _clean_rel, overwrite=True)
+                print(f"[Resume] Preloaded clean_surface_path='{_clean_rel}'")
+                break
+
         # Preload already-converged .pwi.pwo outputs into CANVAS['finished_job_list'] so
         # follow-up prompts (e.g. get_kspacing_ecutwfc or calculate_lc in a resumed directory)
         # work seamlessly with --working-dir while excluding unconverged/failed debug jobs.

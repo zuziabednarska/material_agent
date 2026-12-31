@@ -84,8 +84,10 @@ def warm_restart_pwi_from_pwo(pwi_path: str, pwo_path: str, archive_path: str = 
     if not (os.path.isfile(pwi_path) and os.path.isfile(pwo_path)):
         return False
     try:
-        pwi_text = open(pwi_path, "r", encoding="utf-8", errors="replace").read()
-        pwo_text = open(pwo_path, "r", encoding="utf-8", errors="replace").read()
+        with open(pwi_path, "r", encoding="utf-8", errors="replace") as _f1:
+            pwi_text = _f1.read()
+        with open(pwo_path, "r", encoding="utf-8", errors="replace") as _f2:
+            pwo_text = _f2.read()
     except OSError:
         return False
 

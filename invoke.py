@@ -295,6 +295,17 @@ if __name__ == "__main__":
     print("#" * len(banner))
 
     CANVAS.set_working_directory(WORKING_DIRECTORY)
+    if getattr(args, "working_dir", None):
+        _existing_lc = os.path.join(WORKING_DIRECTORY, "lattice_constant.json")
+        if os.path.isfile(_existing_lc):
+            try:
+                with open(_existing_lc, "r", encoding="utf-8") as _lcf:
+                    _lc_data = json.load(_lcf)
+                if isinstance(_lc_data, dict) and _lc_data:
+                    CANVAS.write("lattice_constants", _lc_data, overwrite=True)
+                    print(f"[Resume] Preloaded {len(_lc_data)} completed crystal(s) from lattice_constant.json")
+            except Exception as _exc:
+                print(f"[Resume] Warning: could not preload lattice_constant.json: {_exc}")
     reset_token_usage()
     os.environ["OMP_NUM_THREADS"] = "1"
 

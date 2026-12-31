@@ -426,6 +426,20 @@ def _validate_supervisor_action(
                 "or use action_type='read_files' yourself."
             )
         if (
+            _is_convergence_debug_task(user_input)
+            and first_step_agent == "DFT_Agent"
+            and re.search(r"^\s*(?:read|inspect|examine|check|open|review)\b[^\n]{0,120}\.(?:pwi|pwo)\b", first_step_text, re.IGNORECASE)
+            and not _CONCRETE_DFT_ACTION_RE.search(first_step_text)
+            and "get_convergence_suggestions" not in first_step_text.lower()
+        ):
+            raise ValueError(
+                "DFT_Agent has NO general file-reading tool (read_energy_from_output only works on CANVAS finished_job_list!). "
+                "Read the .pwi/.pwo file YOURSELF via action_type='read_files', OR assign DFT_Agent to call "
+                "get_convergence_suggestions(filename='<file>.pwi', question='Why did this job not converge?') "
+                "or write_QE_script_w_ASE(..., inputAtomsDir='<failed>.pwi', occupations='smearing', "
+                "smearing='methfessel-paxton', degauss=0.02, electron_maxstep=150, ready_to_run_job=True)."
+            )
+        if (
             _PURE_FILE_VERIFY_RE.search(first_step_text)
             and not _CONCRETE_DFT_ACTION_RE.search(first_step_text)
         ):
@@ -505,8 +519,10 @@ def _validate_supervisor_action(
                 if _expected_stem not in _existing_stems_lower:
                     _creating_new_lattice = True
             _creating_new_element = bool(_step_els - _existing_el_prefixes) or _creating_new_lattice
+            _is_multi_crystal_task = len(_extract_requested_lattice_systems(user_input)) > 1
             if (
                 existing_structs
+                and not _is_multi_crystal_task
                 and not _creating_new_element
                 and _REDUNDANT_STRUCTURE_VERIFY_RE.search(first_step_text)
                 and not re.search(r"\b(?:pseudopotential|submit|pwi|pwo|adsorbate|surface|slab|supercell|eos|molecule|convergence|template|script|input|kspacing|ecutwfc|calculate_lc|get_kspacing|relax|scf|ensemble)\b", first_step_text, re.IGNORECASE)
@@ -861,6 +877,17 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
     raw_pending_jobs = list(CANVAS.canvas.get("ready_to_run_job_list") or [])
     pending_jobs = [] if _is_script_only_task(state.get("input")) else raw_pending_jobs
     user_in_live = state.get("input") or ""
+    if _is_convergence_debug_task(user_in_live) and not _has_converged_pwo_in_dir(var.my_WORKING_DIRECTORY):
+        canvas_state += (
+            "\n[CONVERGENCE DEBUG WORKFLOW: (1) Inspect the failed .pwi and .pwo YOURSELF using action_type='read_files' "
+            "(NEVER assign DFT_Agent to read raw files!). (2) Optionally call DFT_Agent's get_convergence_suggestions(filename='<file>.pwi', question='Why did it not converge?'). "
+            "(3) Assign DFT_Agent to rewrite a fixed input via write_QE_script_w_ASE(listofElements=[...], ppfiles=[...], "
+            "filename='<stem>_fixed.pwi', inputAtomsDir='<failed>.pwi', calculation='scf', ecutwfc=<same>, kspacing=<same>, "
+            "occupations='smearing', smearing='methfessel-paxton', degauss=0.02, electron_maxstep=150, ready_to_run_job=True) — "
+            "write_QE_script_w_ASE automatically sets local-TF mixing & mixing_beta=0.3 for metallic slabs! "
+            "NEVER pass invalid QE parameters like gpu=false or mixing_mode='rmm-diis'! "
+            "(4) Submit via HPC_Agent, then inspect the converged .pwo via action_type='read_files' before FINISH.]"
+        )
     if (
         not _is_convergence_debug_task(user_in_live)
         and re.search(r"\badsor[bp]", user_in_live, re.IGNORECASE)

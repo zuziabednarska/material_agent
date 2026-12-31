@@ -56,7 +56,18 @@ def init_structure_data(
         "cubic": "sc",
     }
     norm_lattice = lattice_aliases.get((lattice or "").strip().lower(), (lattice or "").strip().lower())
-    atoms = bulk(element, norm_lattice, a=a, b=b, c=c, cubic=True)
+    _cubic_lattices = {
+        "sc", "fcc", "bcc", "diamond",
+        "zincblende", "rocksalt", "cesiumchloride", "fluorite",
+    }
+    use_cubic = norm_lattice in _cubic_lattices
+    try:
+        atoms = bulk(element, norm_lattice, a=a, b=b, c=c, cubic=use_cubic)
+    except Exception as exc:
+        return (
+            f"Failed to build bulk structure for element='{element}', lattice='{norm_lattice}' "
+            f"(a={a}, b={b}, c={c}, cubic={use_cubic}): {type(exc).__name__}: {exc}"
+        )
     lattice = norm_lattice
 
     filename = f"{element}-{lattice}.xyz"
@@ -64,7 +75,7 @@ def init_structure_data(
     write(saveDir, atoms)
     canvas_key = f"{element}_{lattice}_structure"
     CANVAS.write(canvas_key, filename, overwrite=True)
-    return f"Created atoms saved in {saveDir} (recorded on CANVAS under '{canvas_key}': '{filename}')"
+    return f"Created {len(atoms)}-atom {element} ({lattice}) structure saved as '{filename}' (recorded on CANVAS under '{canvas_key}')"
 
 
 

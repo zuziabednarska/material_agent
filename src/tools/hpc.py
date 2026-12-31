@@ -88,10 +88,17 @@ def read_job_input_file(
                 parts.append(f"ecutrho={ecutrho_match.group(1)}")
             summary_prefix = f"[Parsed QE summary: {', '.join(parts)}]\n"
             if vol >= 1000.0:
-                summary_prefix += (
-                    f"[RAM hint: large cell volume ({vol:.1f} A^3) needs significant FFT-grid memory; "
-                    "allocate at least half-node to full-node cores rather than 2 cores so per-CPU memory suffices.]\n"
-                )
+                _max_c = int(get_hpc_config().get("max_cores_per_node", 1))
+                if _max_c == 1:
+                    summary_prefix += (
+                        f"[RAM hint: large cell volume ({vol:.1f} A^3); keep nnodes=1, ntasks=1 "
+                        "(1 MPI rank per GPU) — host RAM is calibrated automatically.]\n"
+                    )
+                else:
+                    summary_prefix += (
+                        f"[RAM hint: large cell volume ({vol:.1f} A^3) needs significant FFT-grid memory; "
+                        "allocate at least half-node to full-node cores rather than 2 cores so per-CPU memory suffices.]\n"
+                    )
         except Exception:
             summary_prefix = ""
 

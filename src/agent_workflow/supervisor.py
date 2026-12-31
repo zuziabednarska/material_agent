@@ -381,6 +381,18 @@ def _validate_supervisor_action(
                 if len(_mentioned_els) == 1:
                     _el = _mentioned_els[0]
                     _exp_lat, _exp_a = _req_lat_map[_el]
+                    if working_dir:
+                        _done_map_els = _get_completed_lattice_elements(working_dir, {e: l for e, l, _ in _req_lat_list})
+                        _rem_sys = [s for s in _req_lat_list if s[0] not in _done_map_els]
+                        if _el in _done_map_els and _rem_sys:
+                            _nxt_el, _nxt_lat, _nxt_a = _rem_sys[0]
+                            raise ValueError(
+                                f"Already-completed crystal rejected: '{_el}' is ALREADY computed and recorded in "
+                                f"lattice_constant.json ({len(_done_map_els)}/{len(_req_lat_list)} done). Do NOT re-compute '{_el}'! "
+                                f"Start the NEXT remaining crystal instead: {_nxt_el} ({_nxt_lat}"
+                                + (f", initial a={_nxt_a} A" if _nxt_a else "")
+                                + f") — call init_structure_data('{_nxt_el}', '{_nxt_lat}', {_nxt_a or 4.0})."
+                            )
                     _wrong_lats = [
                         wl for wl in ("bcc", "fcc", "diamond", "hcp", "sc")
                         if wl != _exp_lat and re.search(rf"(?:\b|[-_]){wl}(?:\b|[-_.])", first_step_text, re.IGNORECASE)
@@ -744,6 +756,53 @@ def _validate_supervisor_action(
         raise ValueError(f"Unsupported Supervisor action_type: {action_type!r}")
 
 
+
+def _sanitize_supervisor_plan(
+    output,
+    user_input: Optional[str] = None,
+    pending_jobs: Optional[List[str]] = None,
+    last_dispatched: Optional[tuple] = None,
+    last_past_step: Optional[str] = None,
+) -> None:
+    """Auto-advance past redundant leading Verify/Read-file/Duplicate steps when a multi-step plan follows."""
+    if getattr(output, "action_type", None) != "plan":
+        return
+    steps = getattr(output, "steps", None)
+    if not steps or len(steps) < 2:
+        return
+    prev_failed = False
+    if last_past_step is not None:
+        pl = str(last_past_step).lower()
+        prev_failed = ("job failed:" in pl or "cannot complete" in pl or "system verification warning" in pl)
+    dropped = []
+    while len(steps) > 1:
+        st_txt = str(getattr(steps[0], "step", "") or "").strip()
+        st_ag = getattr(steps[0], "agent", None)
+        is_verify_stub = bool(_PURE_FILE_VERIFY_RE.search(st_txt) and not _CONCRETE_DFT_ACTION_RE.search(st_txt))
+        is_dft_read_stub = bool(
+            _is_convergence_debug_task(user_input)
+            and st_ag == "DFT_Agent"
+            and re.search(r"^\s*(?:read|inspect|examine|check|open|review)\b[^\n]{0,120}\.(?:pwi|pwo)\b", st_txt, re.IGNORECASE)
+            and not _CONCRETE_DFT_ACTION_RE.search(st_txt)
+            and "get_convergence_suggestions" not in st_txt.lower()
+        )
+        is_done_dup = bool(
+            last_dispatched
+            and not prev_failed
+            and st_ag == last_dispatched[0]
+            and not (st_ag == "HPC_Agent" and pending_jobs)
+            and _step_word_jaccard(st_txt, last_dispatched[1]) >= 0.72
+            and not _steps_differ_in_config_target(st_txt, last_dispatched[1])
+        )
+        if is_verify_stub or is_dft_read_stub or is_done_dup:
+            dropped.append(st_txt[:90])
+            steps.pop(0)
+        else:
+            break
+    if dropped:
+        print(f"[Supervisor Auto-Advance] Dropped {len(dropped)} redundant leading step(s) {dropped}; advancing to: {steps[0].step[:120]}")
+
+
 def _invoke_supervisor_with_retry(
     active_chain,
     invoke_input: dict,
@@ -766,6 +825,13 @@ def _invoke_supervisor_with_retry(
         try:
             result = active_chain.invoke(current_input)
             output = _extract_supervisor_output(result, name=name)
+            _sanitize_supervisor_plan(
+                output,
+                user_input=user_input,
+                pending_jobs=pending_jobs,
+                last_dispatched=last_dispatched,
+                last_past_step=last_past_step,
+            )
             _validate_supervisor_action(
                 output,
                 working_dir=working_dir,

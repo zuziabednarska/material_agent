@@ -972,8 +972,14 @@ def submit_and_monitor_job(
         required_empty_polls = 3
         while True:
             active_jobs = []
+            pysqa_poll_failed = False
             for queueID in queueIDList:
-                status = qa.get_status_of_job(process_id=queueID)
+                try:
+                    status = qa.get_status_of_job(process_id=queueID)
+                except Exception as poll_exc:
+                    print(f"[SLURM] Transient pysqa poll error for job {queueID} ({poll_exc}); falling back to squeue...", flush=True)
+                    pysqa_poll_failed = True
+                    continue
                 norm_status = str(status).strip().lower() if status is not None else ""
                 if norm_status in _ACTIVE_PYSQA_STATES:
                     active_jobs.append((queueID, norm_status))
@@ -982,7 +988,7 @@ def submit_and_monitor_job(
 
             # Ground-truth fallback via squeue whenever pysqa reports 0 active jobs:
             # prevents premature exit caused by pysqa/SLURM visibility lag or transient errors.
-            if not active_jobs:
+            if not active_jobs or pysqa_poll_failed:
                 direct_active = _query_slurm_active_ids(queueIDList)
                 if direct_active is None:
                     # Transient squeue failure — do not treat as finished yet.

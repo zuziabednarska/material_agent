@@ -183,6 +183,8 @@ def generateSurface_and_getPossibleSite(species: Annotated[str, "Element symbol"
 
     effective_fixed_layers = max(0, min(int(n_fixed_layers), max(0, effective_dim[-1] - 1)))
 
+    crystal_structures = (crystal_structures or "").strip().lower()
+    facets = str(facets or "").strip().strip("()[] ")
     builder_name = f"{crystal_structures}{facets}"
     func = getattr(ase.build, builder_name, None)
     if func is None:
@@ -903,6 +905,12 @@ def write_QE_script_w_ASE(
     # Auto-derive nat and ntyp directly from the loaded ASE Atoms object so they
     # always match ATOMIC_POSITIONS and ATOMIC_SPECIES written by ASE.
     nat = len(atoms)
+    cell_vol = abs(float(np.linalg.det(np.asarray(atoms.cell, dtype=float)))) if atoms.cell is not None else 0.0
+    if cell_vol < 1e-6:
+        return (
+            f"Invalid structure cell in '{tmpinputAtomsDir}': unit cell volume is zero (missing Lattice/CELL_PARAMETERS). "
+            "Use init_structure_data, generateSurface_and_getPossibleSite, or generate_myAdsorbate (which adds a periodic vacuum box)."
+        )
     present_elements = sorted(set(atoms.get_chemical_symbols()))
     ntyp = len(present_elements)
     missing_elements = [el for el in present_elements if el not in pseudopotentials]
@@ -1256,6 +1264,16 @@ def write_QE_script_w_ASE(
                     keys_to_pop.append(mk)
         for pk in keys_to_pop:
             src_dict.pop(pk, None)
+
+    explicit_nspin_passed = "nspin" in additional_lower
+    if (
+        eff_nspin_int == 1
+        and not eff_noncolin
+        and not explicit_nspin_passed
+        and any(abs(v) > 0.0 for v in explicit_mag_by_el.values())
+    ):
+        eff_nspin_int = 2
+        slab_defaults["nspin"] = 2
 
     if eff_nspin_int == 1 and not eff_noncolin:
         # Prevent ASE from silently forcing nspin=2 from .xyz default magmoms

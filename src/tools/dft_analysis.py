@@ -93,6 +93,15 @@ Please use the format: parameterX: suggestionX, reasonX; parameterY: suggestionY
     return finalSuggestion
 
 
+def _extract_pwo_xc(text: str) -> Optional[str]:
+    """Extract normalized exchange-correlation functional name from a QE ``.pwo`` header."""
+    m_xc = re.search(r"Exchange-correlation\s*=\s*([^\n(]+)", text, flags=re.IGNORECASE)
+    if not m_xc:
+        return None
+    norm = " ".join(m_xc.group(1).strip().upper().split())
+    return norm or None
+
+
 def _extract_pwo_cutoffs(text: str) -> Tuple[Optional[float], Optional[float]]:
     """Extract ``(ecutwfc_Ry, ecutrho_Ry)`` reported in a Quantum ESPRESSO ``.pwo`` header."""
     ecutwfc_val: Optional[float] = None
@@ -168,7 +177,7 @@ def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation fil
                 "('bfgs converged' missing). Increase nstep/runtime or adjust relaxation settings and re-run."
             )
 
-        cutoffs = _extract_pwo_cutoffs(text)
+        cutoffs = (*_extract_pwo_cutoffs(text), _extract_pwo_xc(text))
         try:
             atoms_obj = read(pwo_path)
             _ = atoms_obj.get_potential_energy()
@@ -186,6 +195,21 @@ def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation fil
     system, sys_pwo, sys_cutoffs, err = _resolve_and_load(systemFilePath, "systemFilePath")
     if err:
         return err
+
+    # Verify identical XC functional and plane-wave cutoffs across all three subsystems
+    xc_entries = [
+        ("slab", slab_pwo, slab_cutoffs[2] if len(slab_cutoffs) > 2 else None),
+        ("adsorbate", ads_pwo, ads_cutoffs[2] if len(ads_cutoffs) > 2 else None),
+        ("system", sys_pwo, sys_cutoffs[2] if len(sys_cutoffs) > 2 else None),
+    ]
+    present_xcs = {x[2] for x in xc_entries if x[2]}
+    if len(present_xcs) > 1:
+        xc_details = ", ".join(f"{lbl}='{fn}' (XC={xc})" for lbl, fn, xc in xc_entries)
+        return (
+            f"Exchange-correlation functional mismatch across adsorption subsystems — refusing to "
+            f"compute an invalid adsorption energy: {xc_details}. All three QE calculations MUST "
+            f"use the exact same XC functional (input_dft)."
+        )
 
     # Verify identical plane-wave cutoffs (ecutwfc and ecutrho) across all three
     # subsystems so basis-set truncation errors cancel in E_ads = E_sys - E_slab - E_ads.
@@ -366,7 +390,7 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
                 "(missing 'JOB DONE.' or SCF convergence NOT achieved). "
                 "Do not fit EquationOfState using incomplete/unconverged runs."
             )
-        eos_cutoffs.append((job, *_extract_pwo_cutoffs(_pwo_txt)))
+        eos_cutoffs.append((job, *_extract_pwo_cutoffs(_pwo_txt), _extract_pwo_xc(_pwo_txt)))
         try:
             atom = read(out_path)
             vol = float(atom.get_volume())
@@ -384,12 +408,19 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
             f"{sorted(formulas_seen)} (jobs={job_list}). Pass ONLY the EOS job indices belonging to ONE crystal."
         )
 
+    xc_set = {c[3] for c in eos_cutoffs if c[3]}
+    if len(xc_set) > 1:
+        xc_details = ", ".join(f"{j}: XC={xc}" for j, _, _, xc in eos_cutoffs)
+        return (
+            f"Exchange-correlation functional mismatch across EOS jobs — refusing to fit an inconsistent "
+            f"EquationOfState ({xc_details}). All EOS points MUST use the exact same XC functional."
+        )
     wfc_list = [c[1] for c in eos_cutoffs if c[1] is not None]
     rho_list = [c[2] for c in eos_cutoffs if c[2] is not None]
     if (len(wfc_list) >= 2 and max(wfc_list) - min(wfc_list) > 1e-3) or (
         len(rho_list) >= 2 and max(rho_list) - min(rho_list) > 1e-3
     ):
-        details = ", ".join(f"{j}: ecutwfc={w} Ry, ecutrho={r} Ry" for j, w, r in eos_cutoffs)
+        details = ", ".join(f"{j}: ecutwfc={w} Ry, ecutrho={r} Ry" for j, w, r, _ in eos_cutoffs)
         return (
             f"Cutoff mismatch across EOS jobs — refusing to fit an inconsistent EquationOfState "
             f"({details}). All EOS points MUST use identical ecutwfc and ecutrho."
@@ -767,7 +798,7 @@ def analyze_BEEF_result(
                 f"{label} BEEF output '{os.path.basename(resolved)}' did not finish cleanly "
                 "(missing 'JOB DONE.' or SCF convergence NOT achieved). Re-run before analyzing BEEF ensembles."
             )
-        cutoffs_by_label[label] = _extract_pwo_cutoffs(_pwo_txt)
+        cutoffs_by_label[label] = (*_extract_pwo_cutoffs(_pwo_txt), _extract_pwo_xc(_pwo_txt))
         try:
             atoms_ref = read(resolved)
             ref_energies.append(float(atoms_ref.get_potential_energy()))
@@ -775,6 +806,15 @@ def analyze_BEEF_result(
         except Exception as exc:
             return f"{raw} ({resolved}) did not finish successfully ({exc})."
         resolved_paths.append(resolved)
+
+    # Verify identical XC functional across all 4 BEEF ensemble outputs
+    beef_xcs = {v[2] for v in cutoffs_by_label.values() if len(v) > 2 and v[2]}
+    if len(beef_xcs) > 1:
+        xc_det = ", ".join(f"{lbl}: XC={cutoffs_by_label[lbl][2]}" for lbl in labels)
+        return (
+            f"Exchange-correlation functional mismatch detected in analyze_BEEF_result ({xc_det}). "
+            "All four BEEF-vdW ensemble calculations MUST use identical input_dft='BEEF-vdW'."
+        )
 
     # Verify identical kinetic-energy and charge-density cutoffs across all 4 BEEF ensemble outputs
     wfc_vals = [v[0] for v in cutoffs_by_label.values() if v[0] is not None]

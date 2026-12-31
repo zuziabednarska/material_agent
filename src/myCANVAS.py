@@ -12,48 +12,40 @@ import os
 import pickle
 
 
+def _format_dict_pp(myDict, indent=4, nindent=0, parts=None):
+    """Recursively format a nested dictionary into a list of text chunks."""
+    if parts is None:
+        parts = []
+    parts.append("{\n")
+    pad = " " * (indent * nindent)
+    for k, v in myDict.items():
+        parts.append(pad)
+        if isinstance(v, dict):
+            parts.append(repr(k) + ": ")
+            _format_dict_pp(v, indent, nindent + 1, parts)
+        else:
+            parts.append(repr(k) + ": " + repr(v) + ",\n")
+    parts.append(pad + "}\n")
+    return parts
+
+
 def myDictPP(myDict, indent=4, nindent=0, toDisk=False, filename=None):
-    """Pretty-print a nested dictionary to stdout and optionally write it to disk.
+    """Pretty-print a nested dictionary to stdout and optionally write it atomically to disk.
 
     Args:
         myDict (dict): Dictionary to display.
         indent (int): Spaces per indentation level. Defaults to 4.
         nindent (int): Starting indentation depth. Defaults to 0.
-        toDisk (bool): If True, truncates ``filename`` and writes the output there.
+        toDisk (bool): If True, writes the formatted text atomically to ``filename``.
         filename (str | None): Destination text file path when ``toDisk`` is True.
     """
-    if toDisk:
-        with open(filename, 'w') as f:
-            f.write("")
-    _myDictPP(myDict, indent, nindent, toDisk, filename)
-
-
-def _myDictPP(myDict, indent=4, nindent=0, toDisk=False, filename=None):
-    """Recursive helper used by :func:`myDictPP` to format nested dictionaries."""
-    print('{')
-    if toDisk:
-        with open(filename, 'a') as f:
-            f.write("{\n")
-    for k, v in myDict.items():
-        print(" " * indent * nindent, end="")
-        if toDisk:
-            with open(filename, 'a') as f:
-                f.write(" " * indent * nindent)
-        if isinstance(v, dict):
-            print(repr(k) + ": ", end="")
-            if toDisk:
-                with open(filename, 'a') as f:
-                    f.write(repr(k) + ": ")
-            _myDictPP(v, indent, nindent + 1, toDisk=toDisk, filename=filename)
-        else:
-            print(repr(k) + ": " + repr(v) + ",")
-            if toDisk:
-                with open(filename, 'a') as f:
-                    f.write(repr(k) + ": " + repr(v) + ",\n")
-    print(" " * indent * nindent + "}")
-    if toDisk:
-        with open(filename, 'a') as f:
-            f.write(" " * indent * nindent + "}\n")
+    rendered = "".join(_format_dict_pp(myDict, indent=indent, nindent=nindent))
+    print(rendered, end="")
+    if toDisk and filename:
+        tmp_path = f"{filename}.tmp.{os.getpid()}"
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(rendered)
+        os.replace(tmp_path, filename)
 
 
 class myCANVAS():
@@ -185,21 +177,22 @@ class myCANVAS():
             assert isinstance(value, list), f"Value for key '{key}' must be a list."
             assert all(isinstance(i, str) for i in value), f"All elements in the list for key '{key}' must be strings of job names."
 
-        if key not in self.canvas.keys():
-            self.canvas[key] = value
-            with open(writeDir, 'wb') as f:
+        def _persist():
+            tmp_pkl = f"{writeDir}.tmp.{os.getpid()}"
+            with open(tmp_pkl, 'wb') as f:
                 pickle.dump(self.canvas, f)
+            os.replace(tmp_pkl, writeDir)
             print("##################### CANVAS #######################")
             myDictPP(self.canvas, toDisk=True, filename=writeDir + '.txt')
             print("################### CANVAS END #####################")
+
+        if key not in self.canvas.keys():
+            self.canvas[key] = value
+            _persist()
             return f"Key '{key}' successfully added."
         elif overwrite:
             self.canvas[key] = value
-            with open(writeDir, 'wb') as f:
-                pickle.dump(self.canvas, f)
-            print("##################### CANVAS #######################")
-            myDictPP(self.canvas, toDisk=True, filename=writeDir + '.txt')
-            print("################### CANVAS END #####################")
+            _persist()
             return f"Key '{key}' successfully overwritten."
         else:
             return f"Key '{key}' already exists. Please choose a different key. If you want to overwrite the value, set the 'overwrite' flag to True."

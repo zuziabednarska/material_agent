@@ -14,6 +14,7 @@ from typing import Any, Set, Union
 
 from langchain_core.messages import AnyMessage, ToolMessage
 from langchain_core.runnables import RunnableConfig
+from langgraph.errors import GraphRecursionError
 from langgraph.prebuilt import ToolNode
 from langgraph.store.base import BaseStore
 from pydantic import BaseModel
@@ -292,6 +293,21 @@ STRICT SCOPE RULE:
                 )
                 continue
             break
+        except GraphRecursionError as rec_exc:
+            rec_msg = (
+                f"Job failed: {name} exceeded its single-step recursion limit "
+                f"({MAX_WORKER_RECURSION_LIMIT}) while executing '{task.step}' ({rec_exc}). "
+                "Inspect CANVAS and working directory files before re-planning this step."
+            )
+            print(f"[{name}] {rec_msg}")
+            if var.my_SAVE_DIALOGUE and var.my_WORKING_DIRECTORY:
+                with open(f"{var.my_WORKING_DIRECTORY}/his.txt", "a") as f:
+                    f.write(f"[{name}] {rec_msg}\n")
+            past_steps_list.append(myStep(step=rec_msg, agent=name))
+            return {
+                "past_steps": past_steps_list,
+                "plan": plan[1:],
+            }
         except (
             BadRequestError,
             InternalServerError,

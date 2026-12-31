@@ -300,18 +300,25 @@ def add_resource_suggestion(
         except Exception:
             pass
 
-    # Always keep mpirun -np / -n synchronized with effective_ntasks
-    # (prevents SLURM 'not enough slots' crashes even when HPC_Agent mistyped -np).
-    if "mpirun" in clean_script:
+    # Always keep mpirun (-np/-n) and srun (-n/--ntasks) synchronized with effective_ntasks
+    # (prevents SLURM 'not enough slots' crashes or under-utilized cores).
+    synced_script = clean_script
+    if "mpirun" in synced_script:
         synced_script = re.sub(
             r"(\bmpirun\b[^\n]*?(?:-np|-n)\s+)\d+",
             rf"\g<1>{effective_ntasks}",
-            clean_script,
+            synced_script,
         )
-        if synced_script != clean_script:
-            clean_script = synced_script
-            if effective_ntasks == ntasks:
-                floor_notes.append(f"synced mpirun -np to ntasks={effective_ntasks}")
+    if "srun" in synced_script:
+        synced_script = re.sub(
+            r"(\bsrun\b[^\n]*?(?:--ntasks=|--ntasks\s+|-n\s+))\d+",
+            rf"\g<1>{effective_ntasks}",
+            synced_script,
+        )
+    if synced_script != clean_script:
+        clean_script = synced_script
+        if effective_ntasks == ntasks:
+            floor_notes.append(f"synced MPI rank count to ntasks={effective_ntasks}")
 
     new_resource_dict = {
         clean_input: {
@@ -822,6 +829,8 @@ def submit_and_monitor_job(
                             m_mpi = re.sub(r"((?:-np|-n)\s+)\d+", rf"\g<1>{m_ntasks}", mpi_cmd)
                         else:
                             m_mpi = f"{mpi_cmd} -np {m_ntasks}"
+                    elif "srun" in mpi_cmd and re.search(r"(?:--ntasks=|--ntasks\s+|-n\s+)\d+", mpi_cmd):
+                        m_mpi = re.sub(r"((?:--ntasks=|--ntasks\s+|-n\s+))\d+", rf"\g<1>{m_ntasks}", mpi_cmd)
                     else:
                         m_mpi = mpi_launch
                     m_script = (

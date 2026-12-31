@@ -571,13 +571,27 @@ def get_kspacing_ecutwfc(
     energy_list = []
     goodJob = []
     conv_formulas = set()
+    conv_xcs = set()
     Natom = None
     filename_re = re.compile(r"_k_(?P<k>[0-9]+(?:\.[0-9]+)?)_ecutwfc_(?P<ecut>[0-9]+(?:\.[0-9]+)?)")
     for job in job_list:
         print(f'reading {job}')
+        out_file = job if str(job).endswith('.pwo') else f'{job}.pwo'
+        out_path = os.path.join(WORKING_DIRECTORY, out_file)
         try:
-            out_file = job if str(job).endswith('.pwo') else f'{job}.pwo'
-            atom = read(os.path.join(WORKING_DIRECTORY, out_file))
+            with open(out_path, "r", encoding="utf-8", errors="replace") as _fh:
+                _pwo_txt = _fh.read()
+        except OSError:
+            print(f"Job {job} output file missing or unreadable.")
+            continue
+        if "JOB DONE." not in _pwo_txt or "convergence not achieved" in _pwo_txt.lower():
+            print(f"Job {job} did not finish cleanly (missing JOB DONE. or SCF not converged); skipping.")
+            continue
+        _xc = _extract_pwo_xc(_pwo_txt)
+        if _xc:
+            conv_xcs.add(_xc)
+        try:
+            atom = read(out_path)
             energy = atom.get_potential_energy()
         except Exception:
             print(f"Job {job} is not finished or failed.")
@@ -605,6 +619,12 @@ def get_kspacing_ecutwfc(
         return (
             f"Mixed-material convergence error: jobFileIdx={jobFileIdx} mixes different crystal species "
             f"{sorted(conv_formulas)} (jobs={job_list}). Pass ONLY the convergence job indices for ONE crystal."
+        )
+    if len(conv_xcs) > 1:
+        return (
+            f"Exchange-correlation functional mismatch in convergence test: jobFileIdx={jobFileIdx} "
+            f"mixes different XC functionals {sorted(conv_xcs)} (jobs={job_list}). "
+            "Pass ONLY convergence jobs run with the same input_dft."
         )
     print(f"successfully read {len(kspacing)} kspacing and {len(ecutwfc)} ecutwfc")
 
@@ -1029,23 +1049,24 @@ def read_energy_from_output(jobFileIdx: Annotated[List[int], "indexs of files in
         if not os.path.exists(file_path):
             return f"Output file {output_file} does not exist, please check the job list"
         try:
+            with open(file_path, "r", encoding="utf-8", errors="replace") as _rf:
+                _pwo_text = _rf.read()
+        except OSError:
+            return f"Invalid output file {output_file} or calculation failed, please submit the {job} again."
+        _pwo_low = _pwo_text.lower()
+        if "convergence not achieved" in _pwo_low:
+            result += f"Job {job} did not converge\n"
+            continue
+        if "job done." not in _pwo_low:
+            return f"Output file {output_file} is incomplete (missing 'JOB DONE.'), please check or resubmit {job}."
+        if "bfgs geometry optimization" in _pwo_low and "bfgs converged" not in _pwo_low:
+            return f"Relaxation job {job} ('{output_file}') did not converge BFGS geometry optimization."
+        try:
             atoms = read(file_path)
+            energy_ev = atoms.get_potential_energy()
         except Exception:
-            try:
-                with open(file_path, 'r') as f:
-                    lines = f.readlines()
-                notConverge = False
-                for line in lines:
-                    if "convergence NOT achieved" in line:
-                        notConverge = True
-                        result += f"Job {job} did not converge\n"
-                        break
-                if not notConverge:
-                    return f"Invalid output file {output_file} or calculation failed, please submit the {job} again."
-                continue
-            except Exception:
-                return f"Invalid output file {output_file} or calculation failed, please submit the {job} again."
-        result += f"Energy read from {job} is {atoms.get_potential_energy()} eV.\n"
+            return f"Invalid output file {output_file} or calculation failed, please submit the {job} again."
+        result += f"Energy read from {job} is {energy_ev} eV.\n"
         time.sleep(0.1)
     print(result)
     return result

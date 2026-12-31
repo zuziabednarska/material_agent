@@ -1594,8 +1594,16 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
     except Exception as exc:
         return f"Invalid Quantum ESPRESSO template '{input_file_name}': ASE failed to parse it ({exc}). Please inspect CANVAS and select a valid .pwi template file."
 
-    with open(input_file, 'r') as f:
+    with open(input_file, 'r', encoding='utf-8', errors='replace') as f:
         template_lines = f.readlines()
+
+    has_cell_card = any(re.match(r"^\s*CELL_PARAMETERS\b", ln, re.IGNORECASE) for ln in template_lines)
+    if not has_cell_card:
+        return (
+            f"Invalid EOS template '{input_file_name}': missing CELL_PARAMETERS card "
+            "(generate_eos_test scales explicit ibrav=0 CELL_PARAMETERS vectors). "
+            "Create the template with write_QE_script_w_ASE(ibrav=0, ...) first."
+        )
 
     pseudo_dir = var.OTHER_GLOBAL_VARIABLES.get("PSEUDO_DIR")
     resolved_pseudo_dir = (

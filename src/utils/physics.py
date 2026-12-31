@@ -191,6 +191,7 @@ def select_k_ecut(convergence_data: pd.DataFrame, error_threshold: float, natom:
     if not natom or natom <= 0:
         raise ValueError(f"Invalid natom={natom}: must be a positive integer.")
 
+    convergence_data = convergence_data.drop_duplicates(subset=['kspacing', 'ecutwfc'], keep='last').copy()
     min_kspacing = convergence_data['kspacing'].min()
     max_ecutwfc = convergence_data['ecutwfc'].max()
     df_kspacing = (

@@ -663,6 +663,34 @@ def write_QE_script_w_ASE(
     if not filename.endswith(".pwi"):
         filename += ".pwi"
 
+    try:
+        ecutwfc_f = float(ecutwfc)
+        ecutrho_f = float(ecutrho)
+        kspacing_f = float(kspacing)
+        conv_thr_f = float(conv_thr)
+        degauss_f = float(degauss)
+        emax_i = int(electron_maxstep)
+    except (TypeError, ValueError) as exc:
+        return f"Invalid numeric QE parameter: {exc}."
+    if not np.isfinite(ecutwfc_f) or ecutwfc_f <= 0:
+        return f"Invalid ecutwfc={ecutwfc}: must be a positive finite number (in Ry, e.g. 50.0)."
+    if not np.isfinite(ecutrho_f) or ecutrho_f < 0:
+        return f"Invalid ecutrho={ecutrho}: must be 0 (auto) or >= 4 * ecutwfc."
+    if 0 < ecutrho_f < 4.0 * ecutwfc_f - 1e-6:
+        return (
+            f"Invalid ecutrho={ecutrho_f} Ry for ecutwfc={ecutwfc_f} Ry: "
+            f"ecutrho must be >= 4 * ecutwfc ({4.0 * ecutwfc_f:.1f} Ry; typically 8 * ecutwfc for USPP/PAW), "
+            f"or pass ecutrho=0 for automatic selection."
+        )
+    if not np.isfinite(kspacing_f) or kspacing_f <= 0:
+        return f"Invalid kspacing={kspacing}: must be a positive finite number (in A^-1, e.g. 0.2)."
+    if not np.isfinite(conv_thr_f) or conv_thr_f <= 0:
+        return f"Invalid conv_thr={conv_thr}: must be a positive finite number (e.g. 1e-6)."
+    if not np.isfinite(degauss_f) or degauss_f < 0:
+        return f"Invalid degauss={degauss}: must be a non-negative finite number (in Ry, e.g. 0.02)."
+    if emax_i < 1:
+        return f"Invalid electron_maxstep={electron_maxstep}: must be an integer >= 1."
+
     if ibrav != 0:
         return (
             f"Invalid ibrav={ibrav}: ASE espresso-in writer only supports ibrav=0 "

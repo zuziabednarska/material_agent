@@ -29,6 +29,9 @@ import sys
 _POS_BLOCK_RE = re.compile(
     r"ATOMIC_POSITIONS\s*(?:\(([^)]+)\)|([A-Za-z_]+))[^\n]*\n((?:\s*[A-Za-z]{1,2}\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+[^\n]*\n)+)"
 )
+_CELL_BLOCK_RE = re.compile(
+    r"CELL_PARAMETERS\s*(?:\(([^)]+)\)|([A-Za-z_=\s0-9.]+))?\s*\n((?:\s*[-0-9.eEdD+]+\s+[-0-9.eEdD+]+\s+[-0-9.eEdD+]+[^\n]*\n){3})"
+)
 
 
 def _extract_pwi_flags(pwi_text: str):
@@ -82,6 +85,21 @@ def warm_restart_pwi_from_pwo(pwi_path: str, pwo_path: str, archive_path: str = 
 
     new_block = f"ATOMIC_POSITIONS ({unit})\n" + "\n".join(rebuilt_lines) + "\n"
     updated_pwi = pwi_text[:pwi_start] + new_block + pwi_text[pwi_end:]
+
+    # For vc-relax warm restarts, also update CELL_PARAMETERS with the latest cell from .pwo
+    # so atomic positions and lattice vectors remain physically consistent.
+    pwo_cell_blocks = list(_CELL_BLOCK_RE.finditer(pwo_text))
+    pwi_cell_match = _CELL_BLOCK_RE.search(updated_pwi)
+    if pwo_cell_blocks and pwi_cell_match:
+        last_cell = pwo_cell_blocks[-1]
+        cell_unit = (last_cell.group(1) or last_cell.group(2) or "angstrom").strip()
+        cell_body = last_cell.group(3)
+        new_cell_block = f"CELL_PARAMETERS ({cell_unit})\n{cell_body}"
+        updated_pwi = (
+            updated_pwi[: pwi_cell_match.start()]
+            + new_cell_block
+            + updated_pwi[pwi_cell_match.end() :]
+        )
     updated_pwi = re.sub(
         r"(restart_mode\s*=\s*)['\"][^'\"]*['\"]",
         r"\1'from_scratch'",

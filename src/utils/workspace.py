@@ -143,7 +143,7 @@ def read_working_file(
     return text
 
 
-def summarize_qe_pwo_text(text: str, max_chars: int = 1200) -> str:
+def summarize_qe_pwo_text(text: str, max_chars: int = 1600) -> str:
     """Extract a compact, faithful summary of a Quantum ESPRESSO ``.pwo`` output.
 
     Preserves status (``JOB DONE`` vs error/non-convergence), final converged
@@ -170,6 +170,11 @@ def summarize_qe_pwo_text(text: str, max_chars: int = 1200) -> str:
     is_bfgs = False
     bfgs_conv_line = None
     bfgs_max_steps = False
+    total_mag = None
+    abs_mag = None
+    hubbard_energy = None
+    final_cell_block: Optional[List[str]] = None
+    in_final_coords = False
     warnings: List[str] = []
     errors: List[str] = []
 
@@ -210,6 +215,24 @@ def summarize_qe_pwo_text(text: str, max_chars: int = 1200) -> str:
             errors.append(" | ".join(block))
             i += 2
             continue
+        elif "total magnetization" in low and "=" in s:
+            total_mag = s
+        elif "absolute magnetization" in low and "=" in s:
+            abs_mag = s
+        elif "hubbard energy" in low and "=" in s:
+            hubbard_energy = s
+        elif "begin final coordinates" in low:
+            in_final_coords = True
+        elif "end final coordinates" in low:
+            in_final_coords = False
+        elif in_final_coords and low.startswith("cell_parameters"):
+            block = [s]
+            for j in range(i + 1, min(len(lines), i + 4)):
+                vec_line = lines[j].strip()
+                if vec_line:
+                    block.append(vec_line)
+            if len(block) == 4:
+                final_cell_block = block
         elif low.startswith("warning:") and "card &" not in low:
             warnings.append(s)
         i += 1
@@ -236,6 +259,28 @@ def summarize_qe_pwo_text(text: str, max_chars: int = 1200) -> str:
         summary_lines.append(f"BFGS: NOT CONVERGED{reason}")
     if scf_conv_line:
         summary_lines.append(f"SCF: {scf_conv_line}")
+    if total_mag:
+        summary_lines.append(total_mag)
+    if abs_mag:
+        summary_lines.append(abs_mag)
+    if hubbard_energy:
+        summary_lines.append(hubbard_energy)
+    if final_cell_block:
+        summary_lines.append("Final " + final_cell_block[0])
+        lengths_summary = []
+        for vec_ln in final_cell_block[1:]:
+            summary_lines.append(f"  {vec_ln}")
+            parts = vec_ln.split()
+            if len(parts) >= 3:
+                try:
+                    vx, vy, vz = float(parts[0]), float(parts[1]), float(parts[2])
+                    lengths_summary.append((vx * vx + vy * vy + vz * vz) ** 0.5)
+                except ValueError:
+                    pass
+        if len(lengths_summary) == 3 and "angstrom" in final_cell_block[0].lower():
+            summary_lines.append(
+                f"Final cell lengths (A): a={lengths_summary[0]:.6f}, b={lengths_summary[1]:.6f}, c={lengths_summary[2]:.6f}"
+            )
     for meta in (ecutwfc, ecutrho, nkpts, nat, ntyp, dft_xc):
         if meta:
             summary_lines.append(meta)

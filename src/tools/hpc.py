@@ -205,6 +205,18 @@ def add_resource_suggestion(
             f"Use '{qe_load_cmd}' and launch Quantum ESPRESSO with '{mpi_cmd} pw.x -i {clean_input} > {clean_input}.pwo'."
         )
 
+    # Ensure required QE module loading command is present (prevents 'pw.x: command not found' on compute nodes)
+    auto_load_prepended = False
+    if (
+        clean_input.endswith(".pwi")
+        and qe_load_cmd
+        and "module load" in qe_load_cmd.lower()
+        and "module load" not in clean_script.lower()
+        and not re.search(r"/[^\s]+/pw\.x\b", clean_script)
+    ):
+        clean_script = f"{qe_load_cmd}\n\n{clean_script}"
+        auto_load_prepended = True
+
     clean_output = os.path.basename((outputFilename or "").strip())
     if orig_input_stem:
         if clean_output in (f"{orig_input_stem}.pwo", f"{orig_input_stem}.out"):
@@ -245,6 +257,8 @@ def add_resource_suggestion(
     effective_ntasks = ntasks
     effective_runtime = runtime_min
     floor_notes: List[str] = []
+    if auto_load_prepended:
+        floor_notes.append("prepended missing cluster qe_load_cmd")
     if clean_input.endswith(".pwi"):
         try:
             with open(input_path, "r", encoding="utf-8", errors="replace") as fh:
@@ -285,6 +299,14 @@ def add_resource_suggestion(
                     floor_notes.append(f"runtime raised to {effective_runtime} min for BEEF-vdW ensemble")
         except Exception:
             pass
+
+    # Keep mpirun -np / -n in sync whenever a RAM/slab safety floor raised effective_ntasks
+    if effective_ntasks != ntasks and "mpirun" in clean_script:
+        clean_script = re.sub(
+            r"(\bmpirun\b[^\n]*?(?:-np|-n)\s+)\d+",
+            rf"\g<1>{effective_ntasks}",
+            clean_script,
+        )
 
     new_resource_dict = {
         clean_input: {
@@ -567,99 +589,11 @@ def _read_qe_pwo_diagnostic(out_path: str, max_chars: int = 260) -> str:
 
 
 def _warm_restart_pwi_from_pwo(pwi_path: str, pwo_path: str) -> bool:
-    """Update ``ATOMIC_POSITIONS`` in a ``relax`` ``.pwi`` from the last BFGS step of a timed-out ``.pwo``.
+    """Update ``pwi_path`` in place with the last BFGS ``ATOMIC_POSITIONS`` (and ``CELL_PARAMETERS`` for ``vc-relax``) from ``pwo_path``."""
+    from src.utils.qe_resume import warm_restart_pwi_from_pwo
 
-    Preserves all fixed-layer flags (``0 0 0``) from the original ``.pwi`` and
-    only rewrites when element counts, element order, and units (``angstrom``)
-    match exactly. Returns ``True`` if coordinates were updated.
-    """
-    if not (pwi_path and pwo_path and os.path.isfile(pwi_path) and os.path.isfile(pwo_path)):
-        return False
-    try:
-        with open(pwi_path, "r", encoding="utf-8", errors="replace") as fh:
-            pwi_lines = fh.readlines()
-        pwi_text = "".join(pwi_lines)
-        m_calc = re.search(
-            r"calculation\s*=\s*['\"]?([A-Za-z0-9_-]+)['\"]?",
-            pwi_text,
-            re.IGNORECASE,
-        )
-        if not m_calc or m_calc.group(1).lower() != "relax":
-            return False
+    return warm_restart_pwi_from_pwo(pwi_path, pwo_path)
 
-        # Locate ATOMIC_POSITIONS block in .pwi
-        pwi_start = None
-        pwi_unit = ""
-        for idx, line in enumerate(pwi_lines):
-            stripped = line.strip()
-            if stripped.upper().startswith("ATOMIC_POSITIONS"):
-                pwi_start = idx
-                pwi_unit = stripped.lower()
-                break
-        if pwi_start is None or "angstrom" not in pwi_unit:
-            return False
-
-        pwi_rows: List[tuple[int, str, str]] = []
-        j = pwi_start + 1
-        while j < len(pwi_lines):
-            row = pwi_lines[j].strip()
-            if not row:
-                break
-            parts = row.split()
-            if len(parts) < 4:
-                break
-            try:
-                float(parts[1]); float(parts[2]); float(parts[3])
-            except ValueError:
-                break
-            flags = ("   " + " ".join(parts[4:])) if len(parts) > 4 else ""
-            pwi_rows.append((j, parts[0], flags))
-            j += 1
-        if not pwi_rows:
-            return False
-
-        # Find the LAST 'ATOMIC_POSITIONS (angstrom)' block in .pwo
-        with open(pwo_path, "r", encoding="utf-8", errors="replace") as fh:
-            pwo_lines = fh.readlines()
-        last_block: Optional[List[tuple[str, float, float, float]]] = None
-        idx = 0
-        n_pwo = len(pwo_lines)
-        while idx < n_pwo:
-            st = pwo_lines[idx].strip()
-            if st.upper().startswith("ATOMIC_POSITIONS") and "angstrom" in st.lower():
-                block: List[tuple[str, float, float, float]] = []
-                k = idx + 1
-                while k < n_pwo and len(block) < len(pwi_rows):
-                    r = pwo_lines[k].strip()
-                    if not r:
-                        break
-                    ps = r.split()
-                    if len(ps) < 4:
-                        break
-                    try:
-                        block.append((ps[0], float(ps[1]), float(ps[2]), float(ps[3])))
-                    except ValueError:
-                        break
-                    k += 1
-                if len(block) == len(pwi_rows) and all(
-                    block[m][0] == pwi_rows[m][1] for m in range(len(pwi_rows))
-                ):
-                    last_block = block
-                idx = k
-                continue
-            idx += 1
-
-        if not last_block:
-            return False
-
-        updated = list(pwi_lines)
-        for (line_idx, sym, flags), (_, x, y, z) in zip(pwi_rows, last_block):
-            updated[line_idx] = f"{sym} {x:.10f} {y:.10f} {z:.10f}{flags}\n"
-        with open(pwi_path, "w", encoding="utf-8") as fh:
-            fh.writelines(updated)
-        return True
-    except Exception:
-        return False
 
 
 def _verify_qe_job_output(

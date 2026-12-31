@@ -249,11 +249,17 @@ def add_resource_suggestion(
                 effective_ntasks = full_node
                 floor_notes.append(f"ntasks raised to full node {effective_ntasks} (nat={nat_in})")
             is_beef_dft = bool(re.search(r"input_dft\s*=\s*['\"]?beef", pwi_txt, re.IGNORECASE))
-            base_relax_min = 420 if is_beef_dft else 300
+            m_kpts = re.search(r"K_POINTS\s+automatic\s*\n\s*(\d+)\s+(\d+)\s+(\d+)", pwi_txt, re.IGNORECASE)
+            n_k_2d = (int(m_kpts.group(1)) * int(m_kpts.group(2))) if m_kpts else 0
+            is_reorient = bool(re.search(r"(?:90deg|180deg|_90\b|_180\b|down)", clean_input, re.IGNORECASE))
+            if is_beef_dft or n_k_2d >= 64 or is_reorient:
+                base_relax_min = 540
+            else:
+                base_relax_min = 360
             min_relax_rt = min(base_relax_min, int(hpc_cfg["max_runtime_minutes"]))
             if nat_in >= 8 and calc_type in {"relax", "vc-relax"} and effective_runtime < min_relax_rt:
                 effective_runtime = min_relax_rt
-                floor_notes.append(f"runtime raised to {effective_runtime} min for slab {calc_type}")
+                floor_notes.append(f"runtime raised to {effective_runtime} min for slab {calc_type} (k2d={n_k_2d})")
             elif calc_type == "ensemble":
                 min_ens_rt = min(180 if nat_in >= 8 else 60, int(hpc_cfg["max_runtime_minutes"]))
                 if effective_runtime < min_ens_rt:
@@ -810,7 +816,7 @@ def submit_and_monitor_job(
             try:
                 cur2 = conn2.cursor()
                 for m_file in missing_from_db:
-                    m_script = f"slurm_{m_file}.sh"
+                    m_script = f"mpirun -np {fallback_ntasks} pw.x -i {m_file} > {m_file}.pwo"
                     m_out = f"{m_file}.pwo"
                     cur2.execute(
                         """

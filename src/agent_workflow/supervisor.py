@@ -382,9 +382,9 @@ def _validate_supervisor_action(
                 raise ValueError(
                     f"Duplicate-step loop rejected: you JUST assigned this same step to {first_step_agent} "
                     "on the previous turn and it already succeeded (see the latest entry in Past Steps). "
-                    "Do NOT repeat completed steps — advance directly to the next unexecuted step in "
-                    "Remaining Unexecuted Plan (e.g., find pseudopotentials, place adsorbate with "
-                    "add_myAdsorbate if missing, generate .pwi inputs, or submit pending jobs)."
+                    "Do NOT repeat completed steps — advance directly to the NEXT unexecuted step "
+                    "(e.g., call generate_convergence_test on the existing template .pwi, submit pending jobs via "
+                    "HPC_Agent, call get_kspacing_ecutwfc, generate_eos_test, calculate_lc, add_myAdsorbate, or calculate_formation_E)."
                 )
         if first_step_agent == "HPC_Agent" and not pending_jobs and (
             finished_jobs or _PWO_OUTPUT_VERIFY_RE.search(first_step_text)
@@ -933,20 +933,55 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             "any production relaxation or EOS inputs.]"
         )
     if pending_jobs:
-        canvas_state += (
-            f"\n[ALERT: ready_to_run_job_list has {len(pending_jobs)} UNEXECUTED job(s): {pending_jobs}. "
-            "Once all independent .pwi inputs for the current stage are generated, you MUST delegate to "
-            "HPC_Agent to submit & monitor them before reading their outputs, generating more files, or finishing!]"
+        # Check if an adsorption relaxation batch is missing clean_slab_relax.pwi or CO_isolated_relax.pwi
+        has_ads_relax = any(
+            re.search(r"(?:fcc|ontop|on_top|bridge|hcp).*relax\.pwi$", str(j), re.IGNORECASE)
+            for j in pending_jobs
         )
+        all_known_jobs = set(pending_jobs) | set(finished_jobs_list)
+        missing_refs = []
+        if has_ads_relax and var.my_WORKING_DIRECTORY:
+            if not any("clean_slab" in str(j).lower() for j in all_known_jobs):
+                missing_refs.append("clean_slab_relax.pwi")
+            if not any(("co_isolated" in str(j).lower() or "co_relax" in str(j).lower()) for j in all_known_jobs):
+                missing_refs.append("CO_isolated_relax.pwi")
+        if missing_refs:
+            canvas_state += (
+                f"\n[ALERT: ready_to_run_job_list has {len(pending_jobs)} adsorbate relaxation(s), but reference "
+                f"relaxation input(s) {missing_refs} are NOT generated yet! Generate {missing_refs} via DFT_Agent "
+                "(with the SAME converged kspacing & ecutwfc) BEFORE submitting HPC_Agent so ALL relaxations run in ONE parallel batch!]"
+            )
+        else:
+            canvas_state += (
+                f"\n[ALERT: ready_to_run_job_list has {len(pending_jobs)} UNEXECUTED job(s): {pending_jobs}. "
+                "Once all independent .pwi inputs for the current stage are generated, you MUST delegate to "
+                "HPC_Agent to submit & monitor them before reading their outputs, generating more files, or finishing!]"
+            )
     working_dir_files = list_working_dir_files(var.my_WORKING_DIRECTORY)
     inspected_sections: List[str] = []
     seen_files = set()
     seen_canvas_keys = set()
 
     raw_plan = list(state.get("plan", []) or [])
+    _last_disp_live = state.get("last_dispatched")
+    _last_past_live = str(state["past_steps"][-1].step) if state.get("past_steps") else ""
+    _last_failed_live = (
+        "job failed:" in _last_past_live.lower()
+        or "cannot complete" in _last_past_live.lower()
+        or "system verification warning" in _last_past_live.lower()
+    )
     while raw_plan:
         _head_txt = str(getattr(raw_plan[0], "step", "") or "").strip()
-        if _PURE_FILE_VERIFY_RE.search(_head_txt) and not _CONCRETE_DFT_ACTION_RE.search(_head_txt):
+        _head_ag = getattr(raw_plan[0], "agent", None)
+        _is_stale_verify = bool(_PURE_FILE_VERIFY_RE.search(_head_txt) and not _CONCRETE_DFT_ACTION_RE.search(_head_txt))
+        _is_done_dup = bool(
+            _last_disp_live
+            and not _last_failed_live
+            and _head_ag == _last_disp_live[0]
+            and _step_word_jaccard(_head_txt, _last_disp_live[1]) >= 0.72
+            and not _steps_differ_in_config_target(_head_txt, _last_disp_live[1])
+        )
+        if _is_stale_verify or _is_done_dup:
             raw_plan.pop(0)
         else:
             break

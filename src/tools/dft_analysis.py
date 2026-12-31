@@ -345,7 +345,8 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
     for job in job_list:
         print(f'reading {job}')
         try:
-            atom = read(os.path.join(WORKING_DIRECTORY, job + '.pwo'))
+            out_file = job if str(job).endswith('.pwo') else f'{job}.pwo'
+            atom = read(os.path.join(WORKING_DIRECTORY, out_file))
             vol = float(atom.get_volume())
             energy = float(atom.get_potential_energy())
         except Exception as exc:
@@ -510,7 +511,8 @@ def get_kspacing_ecutwfc(
     for job in job_list:
         print(f'reading {job}')
         try:
-            atom = read(os.path.join(WORKING_DIRECTORY, job + '.pwo'))
+            out_file = job if str(job).endswith('.pwo') else f'{job}.pwo'
+            atom = read(os.path.join(WORKING_DIRECTORY, out_file))
             energy = atom.get_potential_energy()
         except Exception:
             print(f"Job {job} is not finished or failed.")
@@ -557,7 +559,10 @@ def get_kspacing_ecutwfc(
     else:
         convergence_df.to_csv(os.path.join(WORKING_DIRECTORY, 'convergence_test.csv'))
 
-    k_chosen, ecutwfc_chosen, finnerEcut, df_kspacing, df_ecutwfc, finnerKspacing = select_k_ecut(convergence_df, threshold, Natom)
+    try:
+        k_chosen, ecutwfc_chosen, finnerEcut, df_kspacing, df_ecutwfc, finnerKspacing = select_k_ecut(convergence_df, threshold_val, Natom)
+    except ValueError as exc:
+        return f"Convergence selection failed: {exc}"
 
     print(f"Chosen kspacing: {k_chosen}, Chosen ecutwfc: {ecutwfc_chosen}")
 

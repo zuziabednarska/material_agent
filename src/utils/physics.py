@@ -186,23 +186,46 @@ def select_k_ecut(convergence_data: pd.DataFrame, error_threshold: float, natom:
     finnerEcut = False
     finnerKspacing = False
 
+    if convergence_data is None or convergence_data.empty:
+        raise ValueError("convergence_data is empty; no converged calculations available.")
+    if not natom or natom <= 0:
+        raise ValueError(f"Invalid natom={natom}: must be a positive integer.")
+
     min_kspacing = convergence_data['kspacing'].min()
     max_ecutwfc = convergence_data['ecutwfc'].max()
-    df_kspacing = convergence_data.loc[convergence_data['kspacing'] == min_kspacing].sort_values(by='ecutwfc', ascending=True)
+    df_kspacing = (
+        convergence_data.loc[convergence_data['kspacing'] == min_kspacing]
+        .sort_values(by='ecutwfc', ascending=True)
+        .copy()
+    )
+    if df_kspacing.empty:
+        raise ValueError(f"No converged calculations found at finest kspacing={min_kspacing}.")
     # convert the energy to meV/atom
     df_kspacing['error'] = (df_kspacing['energy'] - df_kspacing.iloc[-1]['energy']).abs() / natom * 1000
     df_kspacing['Acceptable'] = df_kspacing['error'] < error_threshold
-    ecutwfc_chosen = df_kspacing[df_kspacing['Acceptable'] == True].iloc[0]['ecutwfc']
+    acc_ecut = df_kspacing[df_kspacing['Acceptable'] == True]
+    if acc_ecut.empty:
+        raise ValueError(f"No ecutwfc satisfied threshold={error_threshold} meV/atom.")
+    ecutwfc_chosen = acc_ecut.iloc[0]['ecutwfc']
     print(df_kspacing)
     print(f'Chosen ecutwfc: {ecutwfc_chosen}')
     if ecutwfc_chosen == max_ecutwfc:
         finnerEcut = True
 
-    df_ecutwfc = convergence_data.loc[convergence_data['ecutwfc'] == max_ecutwfc].sort_values(by='kspacing', ascending=False)
+    df_ecutwfc = (
+        convergence_data.loc[convergence_data['ecutwfc'] == max_ecutwfc]
+        .sort_values(by='kspacing', ascending=False)
+        .copy()
+    )
+    if df_ecutwfc.empty:
+        raise ValueError(f"No converged calculations found at highest ecutwfc={max_ecutwfc}.")
     # convert the energy to meV/atom
     df_ecutwfc['error'] = (df_ecutwfc['energy'] - df_ecutwfc.iloc[-1]['energy']).abs() / natom * 1000
     df_ecutwfc['Acceptable'] = df_ecutwfc['error'] < error_threshold
-    k_chosen = df_ecutwfc[df_ecutwfc['Acceptable'] == True].iloc[0]['kspacing']
+    acc_k = df_ecutwfc[df_ecutwfc['Acceptable'] == True]
+    if acc_k.empty:
+        raise ValueError(f"No kspacing satisfied threshold={error_threshold} meV/atom.")
+    k_chosen = acc_k.iloc[0]['kspacing']
 
     if k_chosen == min_kspacing:
         finnerKspacing = True

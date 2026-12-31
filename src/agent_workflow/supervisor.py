@@ -290,7 +290,11 @@ def _extract_requested_lattice_systems(user_input: Optional[str]) -> List[tuple]
     return found
 
 
-_EXPECTED_CUBIC_NAT = {"sc": 1, "bcc": 2, "fcc": 4, "diamond": 8}
+_EXPECTED_CUBIC_NAT = {
+    "sc": 1, "bcc": 2, "fcc": 4, "diamond": 8,
+    "hcp": 2, "bct": 2, "wurtzite": 4, "rocksalt": 8,
+    "zincblende": 8, "cesiumchloride": 2, "fluorite": 12,
+}
 
 
 def _get_completed_lattice_elements(
@@ -552,7 +556,7 @@ def _validate_supervisor_action(
             }
             _step_els = set(
                 re.findall(
-                    r"\b(Li|Na|K|Rb|Cs|Be|Mg|Ca|Sr|Ba|Sc|Ti|V|Cr|Mn|Fe|Co|Ni|Cu|Zn|Ga|Ge|Y|Zr|Nb|Mo|Ru|Rh|Pd|Ag|Cd|In|Sn|Ta|W|Re|Os|Ir|Pt|Au|Al|Si|Pb|C)\b",
+                    r"\b(H|Li|Be|B|C|N|O|F|Na|Mg|Al|Si|P|S|Cl|K|Ca|Sc|Ti|V|Cr|Mn|Fe|Co|Ni|Cu|Zn|Ga|Ge|As|Se|Rb|Sr|Y|Zr|Nb|Mo|Ru|Rh|Pd|Ag|Cd|In|Sn|Sb|Te|I|Cs|Ba|La|Ce|Hf|Ta|W|Re|Os|Ir|Pt|Au|Tl|Pb|Bi|U)\b",
                     first_step_text,
                 )
             )

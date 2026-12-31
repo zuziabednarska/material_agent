@@ -349,12 +349,26 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
 
     pairs = []
     formulas_seen = set()
+    eos_cutoffs = []
     last_atom = None
     for job in job_list:
         print(f'reading {job}')
+        out_file = job if str(job).endswith('.pwo') else f'{job}.pwo'
+        out_path = os.path.join(WORKING_DIRECTORY, out_file)
         try:
-            out_file = job if str(job).endswith('.pwo') else f'{job}.pwo'
-            atom = read(os.path.join(WORKING_DIRECTORY, out_file))
+            with open(out_path, "r", encoding="utf-8", errors="replace") as _fh:
+                _pwo_txt = _fh.read()
+        except OSError as exc:
+            return f"Job {job} output '{out_file}' could not be read ({exc})."
+        if "JOB DONE." not in _pwo_txt or "convergence not achieved" in _pwo_txt.lower():
+            return (
+                f"Job {job} ('{out_file}') did not finish cleanly "
+                "(missing 'JOB DONE.' or SCF convergence NOT achieved). "
+                "Do not fit EquationOfState using incomplete/unconverged runs."
+            )
+        eos_cutoffs.append((job, *_extract_pwo_cutoffs(_pwo_txt)))
+        try:
+            atom = read(out_path)
             vol = float(atom.get_volume())
             energy = float(atom.get_potential_energy())
         except Exception as exc:
@@ -368,6 +382,17 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
         return (
             f"Mixed-material EOS error: jobFileIdx={jobFileIdx} mixes different crystal species "
             f"{sorted(formulas_seen)} (jobs={job_list}). Pass ONLY the EOS job indices belonging to ONE crystal."
+        )
+
+    wfc_list = [c[1] for c in eos_cutoffs if c[1] is not None]
+    rho_list = [c[2] for c in eos_cutoffs if c[2] is not None]
+    if (len(wfc_list) >= 2 and max(wfc_list) - min(wfc_list) > 1e-3) or (
+        len(rho_list) >= 2 and max(rho_list) - min(rho_list) > 1e-3
+    ):
+        details = ", ".join(f"{j}: ecutwfc={w} Ry, ecutrho={r} Ry" for j, w, r in eos_cutoffs)
+        return (
+            f"Cutoff mismatch across EOS jobs — refusing to fit an inconsistent EquationOfState "
+            f"({details}). All EOS points MUST use identical ecutwfc and ecutrho."
         )
 
     if len(pairs) < 3:

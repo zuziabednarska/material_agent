@@ -535,7 +535,7 @@ def _validate_supervisor_action(
                 "(all submitted jobs are already in 'finished_job_list' with completed .pwo outputs on disk), "
                 "and HPC_Agent has no tool to read .pwo files or perform DFT analysis. "
                 "Assign DFT_Agent directly to the next analysis/input-generation step "
-                "(e.g., get_kspacing_ecutwfc, generate_eos_test, calculate_lc, calculate_adsorption_energy) "
+                "(e.g., get_kspacing_ecutwfc, generate_eos_test, calculate_lc, calculate_formation_E) "
                 "or use action_type='read_files' yourself."
             )
         if (

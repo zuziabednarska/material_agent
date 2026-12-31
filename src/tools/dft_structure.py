@@ -38,6 +38,28 @@ from src import var
 from src.myCANVAS import CANVAS
 
 
+def _verify_written_file(file_path: str, is_pwi: bool = False) -> Optional[str]:
+    """Verify that a generated artifact exists on disk, is non-empty, and (for ``.pwi``) has required QE sections."""
+    if not file_path or not os.path.isfile(file_path):
+        return f"Error: generated file was not written to disk at '{file_path}'."
+    try:
+        if os.path.getsize(file_path) <= 0:
+            return f"Error: generated file '{os.path.basename(file_path)}' is empty (0 bytes)."
+        if is_pwi:
+            with open(file_path, "r", encoding="utf-8", errors="replace") as fh:
+                content_low = fh.read().lower()
+            required = ("&control", "&system", "atomic_species", "atomic_positions", "k_points")
+            missing = [sec for sec in required if sec not in content_low]
+            if missing:
+                return (
+                    f"Error: generated QE input '{os.path.basename(file_path)}' is malformed "
+                    f"(missing required section(s): {missing})."
+                )
+    except OSError as exc:
+        return f"Error: failed to verify generated file '{os.path.basename(file_path)}': {exc}."
+    return None
+
+
 @tool
 def init_structure_data(
     element: Annotated[str, "Element symbol"],
@@ -73,6 +95,9 @@ def init_structure_data(
     filename = f"{element}-{lattice}.xyz"
     saveDir = os.path.join(WORKING_DIRECTORY, filename)
     write(saveDir, atoms)
+    ver_err = _verify_written_file(saveDir, is_pwi=False)
+    if ver_err:
+        return ver_err
     canvas_key = f"{element}_{lattice}_structure"
     CANVAS.write(canvas_key, filename, overwrite=True)
     return f"Created {len(atoms)}-atom {element} ({lattice}) structure saved as '{filename}' (recorded on CANVAS under '{canvas_key}')"
@@ -243,6 +268,9 @@ def generate_myAdsorbate(symbols: Annotated[str, "Element symbols of the adsorba
     tmpAtoms.center(vacuum=6.5)
     out_path = os.path.join(WORKING_DIRECTORY, "adsorbates", clean_name)
     write(out_path, tmpAtoms)
+    ver_err = _verify_written_file(out_path, is_pwi=False)
+    if ver_err:
+        return ver_err
     rela_path = f"adsorbates/{clean_name}"
     stem = _sanitize_qe_job_stem(clean_name)
     CANVAS.write(f"adsorbate_{stem}", rela_path, overwrite=True)
@@ -1299,6 +1327,10 @@ def write_QE_script_w_ASE(
         except OSError:
             pass
 
+    ver_err = _verify_written_file(filenameWDir, is_pwi=True)
+    if ver_err:
+        return ver_err
+
     is_production_ensemble = calc_low == "ensemble" and "template" not in os.path.basename(filename).lower()
     effective_ready_to_run = bool(ready_to_run_job) or is_production_relax or is_production_ensemble
     if not effective_ready_to_run:
@@ -1598,6 +1630,9 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
         job_list.append(new_file_name)
         with open(new_input_file, 'w') as f:
             f.writelines(lines)
+        ver_err = _verify_written_file(new_input_file, is_pwi=True)
+        if ver_err:
+            return ver_err
 
     # Generate the input script for finest kspacing different ecutwfc
     kpoints_finest = _compute_kpoints_from_kspacing(atom, kspacing_min)
@@ -1621,6 +1656,9 @@ def generate_convergence_test(input_file_name: Annotated[str, "Name of the templ
         job_list.append(new_file_name)
         with open(new_input_file, 'w') as f:
             f.writelines(lines)
+        ver_err = _verify_written_file(new_input_file, is_pwi=True)
+        if ver_err:
+            return ver_err
 
     template_basename = os.path.basename(input_file)
     new_jobs_set = set(job_list)
@@ -1740,6 +1778,9 @@ def generate_eos_test(
         new_file = os.path.join(WORKING_DIRECTORY, new_file_name)
         with open(new_file, 'w') as f:
             f.writelines(lines)
+        ver_err = _verify_written_file(new_file, is_pwi=True)
+        if ver_err:
+            return ver_err
 
     new_eos_set = set(job_list)
     # Deduplicate stale unexecuted EOS files of the same element so repeated

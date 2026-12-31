@@ -1,6 +1,16 @@
 """HPC / SLURM input inspection, resource sizing, and ``pysqa`` job execution tools.
 
-Bound to ``HPC_Agent`` in :mod:`src.agent_workflow.graph`.
+Bound to ``HPC_Agent`` in :mod:`src.agent_workflow.graph`. Implements:
+    * :func:`read_job_input_file` — sandboxed ``.pwi`` inspection with ASE formula,
+      cell volume, cutoff summary, and large-box FFT RAM hints.
+    * :func:`add_resource_suggestion` — cluster-validated SQLite resource storage
+      with programmatic RAM/core/runtime safety floors.
+    * :func:`submit_and_monitor_job` — cluster-agnostic ``[HPC Auto-Fill]`` for
+      missing pending rows, dynamic QE host-RAM calibration
+      (:func:`_estimate_qe_mem_per_cpu_mb`), automatic GPU BFGS warm-resume
+      wrapper (:func:`_wrap_relax_script_with_auto_resume`), ``squeue`` fallback
+      polling, and 5-point ``.pwo`` verification (``JOB DONE.``, ``bfgs converged``,
+      and ``BEEFens 2000`` block).
 """
 
 import json
@@ -803,20 +813,68 @@ def submit_and_monitor_job(
         and os.path.isfile(os.path.join(WORKING_DIRECTORY, f))
     ]
     if missing_from_db:
-        # Auto-register sensible defaults for any pending jobs missing from resource_suggestions.db
+        # Auto-register cluster-valid defaults for any pending jobs missing from resource_suggestions.db
         # (prevents HPC_Agent fatigue/deadlock on large batches while keeping the complete batch together).
         sample_entry = next(iter(resource_dict.values()), {}) if resource_dict else {}
-        is_gpu_cluster = int(hpc_cfg.get("gpus_per_job") or 0) > 0
-        fallback_partition = str(sample_entry.get("partition") or hpc_cfg.get("partition") or "gpu")
-        fallback_nnodes = int(sample_entry.get("nnodes") or 1)
-        fallback_ntasks = int(sample_entry.get("ntasks") or (1 if is_gpu_cluster else 4))
-        fallback_runtime = int(sample_entry.get("runtime") or 60)
+        is_gpu_cluster = (
+            int(hpc_cfg.get("max_cores_per_node", 1)) == 1
+            or any("--gres=gpu" in str(x).lower() for x in hpc_cfg.get("extra_sbatch", []))
+        )
+        max_tasks_cap = max(1, int(hpc_cfg["max_nodes"]) * int(hpc_cfg["max_cores_per_node"]))
+        fallback_partition = str(sample_entry.get("partition") or hpc_cfg["partition"])
+        fallback_nnodes = min(int(hpc_cfg["max_nodes"]), max(1, int(sample_entry.get("nnodes") or 1)))
+        default_ntasks = 1 if is_gpu_cluster else min(4, max_tasks_cap)
+        fallback_ntasks = min(max_tasks_cap, max(1, int(sample_entry.get("ntasks") or default_ntasks)))
+        fallback_runtime = min(
+            int(hpc_cfg["max_runtime_minutes"]),
+            max(1, int(sample_entry.get("runtime") or hpc_cfg["default_runtime_minutes"])),
+        )
+        qe_load_cmd = hpc_cfg["qe_load_cmd"]
+        mpi_cmd = hpc_cfg["mpi_cmd"]
+        if "mpirun" in mpi_cmd and "-np" not in mpi_cmd and " -n " not in mpi_cmd:
+            mpi_launch = f"{mpi_cmd} -np {fallback_ntasks}"
+        else:
+            mpi_launch = mpi_cmd
         with _RESOURCE_DB_LOCK:
             conn2 = sqlite3.connect(db_file, timeout=30.0)
             try:
                 cur2 = conn2.cursor()
                 for m_file in missing_from_db:
-                    m_script = f"mpirun -np {fallback_ntasks} pw.x -i {m_file} > {m_file}.pwo"
+                    m_runtime = fallback_runtime
+                    m_ntasks = fallback_ntasks
+                    m_pwi_path = os.path.join(WORKING_DIRECTORY, m_file)
+                    if m_file.endswith(".pwi") and os.path.isfile(m_pwi_path):
+                        try:
+                            with open(m_pwi_path, "r", encoding="utf-8", errors="replace") as mfh:
+                                m_pwi_txt = mfh.read()
+                            m_atoms = read(m_pwi_path, format="espresso-in")
+                            m_nat = len(m_atoms)
+                            m_vol = float(m_atoms.get_volume()) if m_atoms.cell is not None else 0.0
+                            m_calc_m = re.search(r"calculation\s*=\s*[\x27\x22]?([A-Za-z0-9_-]+)[\x27\x22]?", m_pwi_txt, re.IGNORECASE)
+                            m_calc = m_calc_m.group(1).lower() if m_calc_m else "scf"
+                            full_node_cap = min(max_tasks_cap, int(hpc_cfg["max_cores_per_node"]))
+                            half_node_cap = min(max_tasks_cap, max(1, int(hpc_cfg["max_cores_per_node"]) // 2))
+                            if m_vol >= 1000.0 and m_ntasks < half_node_cap:
+                                m_ntasks = half_node_cap
+                            if m_nat >= 8 and m_ntasks < full_node_cap:
+                                m_ntasks = full_node_cap
+                            if m_nat >= 8 and m_calc in {"relax", "vc-relax"}:
+                                is_heavy = bool(
+                                    re.search(r"input_dft\s*=\s*[\x27\x22]?beef", m_pwi_txt, re.IGNORECASE)
+                                    or re.search(r"(?:90deg|180deg|_90\b|_180\b|down)", m_file, re.IGNORECASE)
+                                )
+                                m_runtime = max(m_runtime, min(540 if is_heavy else 360, int(hpc_cfg["max_runtime_minutes"])))
+                            elif m_calc == "ensemble":
+                                m_runtime = max(m_runtime, min(180 if m_nat >= 8 else 60, int(hpc_cfg["max_runtime_minutes"])))
+                        except Exception:
+                            pass
+                    m_mpi = f"{mpi_cmd} -np {m_ntasks}" if ("mpirun" in mpi_cmd and "-np" not in mpi_cmd and " -n " not in mpi_cmd) else mpi_launch
+                    m_script = (
+                        f"{qe_load_cmd}\n\n"
+                        'echo "Job started on $(hostname) at $(date)"\n\n'
+                        f"{m_mpi} pw.x -i {m_file} > {m_file}.pwo\n\n"
+                        'echo "Job ended at $(date)"'
+                    )
                     m_out = f"{m_file}.pwo"
                     cur2.execute(
                         """
@@ -824,13 +882,13 @@ def submit_and_monitor_job(
                         (filename, partition, nnodes, ntasks, runtime, submissionScript, outputFilename)
                         VALUES (?, ?, ?, ?, ?, ?, ?)
                         """,
-                        (m_file, fallback_partition, fallback_nnodes, fallback_ntasks, fallback_runtime, m_script, m_out),
+                        (m_file, fallback_partition, fallback_nnodes, m_ntasks, m_runtime, m_script, m_out),
                     )
                     resource_dict[m_file] = {
                         "partition": fallback_partition,
                         "nnodes": fallback_nnodes,
-                        "ntasks": fallback_ntasks,
-                        "runtime": fallback_runtime,
+                        "ntasks": m_ntasks,
+                        "runtime": m_runtime,
                         "submissionScript": m_script,
                         "outputFilename": m_out,
                     }

@@ -1,4 +1,21 @@
-"""Supervisor node orchestration, grounding guard, file-inspection loop, and schema retries."""
+"""Supervisor node orchestration, grounding guards, auto-advance, file inspection, and retries.
+
+Implements the central ``Supervisor`` LangGraph node (:func:`supervisor_chain_node`)
+together with:
+    * Live read-only grounding of ``CANVAS``, working directory files, and
+      stage-specific progress alerts (bulk ``a_DFT`` Step 0, adsorption Stage 2/3,
+      multi-crystal Sol27LC progress, ready EOS / convergence batches, and
+      convergence-debug workflow guidance).
+    * Bounded ``read_files`` inspection loop (up to :data:`MAX_SUPERVISOR_INSPECT_ROUNDS`)
+      with compact ``.pwo`` summaries and total character budgeting.
+    * Scientific grounding & completeness guards (:func:`_validate_supervisor_action`)
+      covering pending HPC jobs, lattice constants (single & multi-crystal with
+      strict ``bcc``/``fcc``/``diamond`` lattice matching), convergence selection,
+      adsorption energy / 6-configuration completeness & cutoff consistency,
+      BEEF-vdW uncertainty artifacts, and verified SCF convergence on debug tasks.
+    * Automatic removal of redundant leading ``Verify`` / duplicate / satisfied
+      prerequisite plan steps (:func:`_sanitize_supervisor_plan`).
+"""
 
 import json
 import os
@@ -32,6 +49,7 @@ _LAST_DISPATCHED_STEP: dict = {}
 
 
 def _step_word_jaccard(text_a: str, text_b: str) -> float:
+    """Return word-level Jaccard similarity in ``[0.0, 1.0]`` between two step descriptions."""
     words_a = set(re.findall(r"[a-z0-9_.-]+", (text_a or "").lower()))
     words_b = set(re.findall(r"[a-z0-9_.-]+", (text_b or "").lower()))
     if not words_a or not words_b:
@@ -342,13 +360,24 @@ def _validate_supervisor_action(
     """Validate a parsed flat :class:`Act` or :class:`FinalAct` decision.
 
     Checks required fields for ``"plan"``, ``"read_files"``, and ``"response"``.
+    When ``action_type == "plan"``, blocks non-descriptive steps, lattice-type
+    mismatches or already-completed crystals in multi-crystal runs, duplicate
+    consecutive step loops, idle ``HPC_Agent`` delegations, verification-only
+    stub steps, and redundant structure/surface re-creation.
+
     When ``action_type == "response"`` and ``working_dir`` is provided:
     * Rejects finishing while ``ready_to_run_job_list`` still has unexecuted jobs.
-    * Rejects finishing a lattice-constant task without either
-      ``lattice_constant.json`` (from EOS ``calculate_lc``) or a completed
-      ``vc-relax`` output on disk.
+    * Rejects finishing a convergence-debug task without a converged ``.pwo``
+      (``JOB DONE.`` + ``convergence has been achieved``) on disk.
+    * Rejects finishing an adsorption task without ``adsorption_energy(ies).json``,
+      bulk ``lattice_constant.json`` (first-principles ``a_DFT``), consistent
+      cutoffs, and all requested site/orientation configurations (e.g. 6 configs
+      for ``fcc``/``ontop`` × ``0/90/180``).
+    * Rejects finishing a lattice-constant task without ``lattice_constant.json``
+      (all requested crystals in multi-crystal prompts) or a completed ``vc-relax``.
     * Rejects finishing an optimal convergence-parameter selection task without
-      ``convergence_test.csv`` (from ``get_kspacing_ecutwfc``) on disk.
+      ``convergence_test.csv``, or a BEEF-vdW uncertainty task without
+      ``beef_analysis.json``.
     * Scans ``response_text`` for artifact filenames (``.pwi``, ``.pwo``,
       ``.xyz``, ``.traj``) and rejects both hallucinated non-existent files and
       uninspected ``.pwi``/``.pwo`` files.
@@ -764,6 +793,7 @@ _HEAVY_DFT_ACTION_RE = re.compile(
 
 
 def _canvas_has_pseudo_for_element(canvas_dict: Optional[dict], element: str) -> bool:
+    """Return True if a ``.UPF`` pseudopotential for ``element`` is already recorded on CANVAS."""
     if not canvas_dict or not element:
         return False
     el_low = element.lower()
@@ -785,6 +815,7 @@ def _canvas_has_valid_structure_for_element(
     element: str,
     lattice: Optional[str] = None,
 ) -> bool:
+    """Return True if an ``.xyz`` structure for ``element`` (matching expected cubic atom count) exists on CANVAS and disk."""
     if not canvas_dict or not working_dir or not element:
         return False
     el_low = element.lower()
@@ -837,7 +868,7 @@ def _is_satisfied_prereq_step(
         return False
     # 1) Already-completed crystal in lattice_constant.json (multi-crystal resume)
     if len(requested) >= 2 and working_dir:
-        completed = _get_completed_lattice_elements(working_dir)
+        completed = _get_completed_lattice_elements(working_dir, {e: l for e, l, _ in requested})
         if all(el in completed for el, _ in mentioned):
             return True
     # 2) Initial bulk structure already created on CANVAS + disk with matching atom count
@@ -1090,8 +1121,18 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
         and os.path.isfile(os.path.join(var.my_WORKING_DIRECTORY, "lattice_constant.json"))
     ):
         clean_surf = CANVAS.canvas.get("clean_surface_path")
-        co_iso = os.path.join(var.my_WORKING_DIRECTORY, "adsorbates", "CO_isolated.traj")
-        if clean_surf and os.path.isfile(co_iso):
+        ads_dir = os.path.join(var.my_WORKING_DIRECTORY, "adsorbates")
+        ads_trajs = (
+            sorted(f for f in os.listdir(ads_dir) if f.lower().endswith(".traj"))
+            if os.path.isdir(ads_dir)
+            else []
+        )
+        ads_rel = (
+            "adsorbates/CO_isolated.traj"
+            if "CO_isolated.traj" in ads_trajs
+            else (f"adsorbates/{ads_trajs[0]}" if ads_trajs else None)
+        )
+        if clean_surf and ads_rel:
             asks_6 = (
                 bool(re.search(r"\bfcc\b", user_in_live, re.IGNORECASE))
                 and bool(re.search(r"\bon[-\s]?top\b", user_in_live, re.IGNORECASE))
@@ -1100,25 +1141,36 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
                 and bool(re.search(r"\b180\b", user_in_live))
             )
             if asks_6:
+                is_pt_co = bool(re.search(r"\bPt\b", user_in_live)) and bool(re.search(r"\bCO\b", user_in_live))
+                if is_pt_co:
+                    prefix_lbl = "Pt_CO"
+                else:
+                    surf_el = os.path.normpath(clean_surf).split(os.sep)[0] if clean_surf else "slab"
+                    ads_stem = os.path.splitext(os.path.basename(ads_rel))[0].replace("_isolated", "")
+                    prefix_lbl = f"{surf_el}_{ads_stem}"
+                # Scan all existing combined .traj files on disk (root or surface subdir)
+                existing_comb_basenames = set()
+                for _r, _ds, _fs in os.walk(var.my_WORKING_DIRECTORY):
+                    _ds[:] = [d for d in _ds if not d.startswith(".") and d not in {"out", "adsorbates"}]
+                    for _fn in _fs:
+                        if _fn.lower().endswith(".traj") and _fn.lower() != "input.traj":
+                            existing_comb_basenames.add(_fn.lower())
                 expected_trajs = [
-                    "Pt_CO_fcc_0deg.traj", "Pt_CO_fcc_90deg.traj", "Pt_CO_fcc_180deg.traj",
-                    "Pt_CO_ontop_0deg.traj", "Pt_CO_ontop_90deg.traj", "Pt_CO_ontop_180deg.traj",
+                    f"{prefix_lbl}_fcc_0deg.traj", f"{prefix_lbl}_fcc_90deg.traj", f"{prefix_lbl}_fcc_180deg.traj",
+                    f"{prefix_lbl}_ontop_0deg.traj", f"{prefix_lbl}_ontop_90deg.traj", f"{prefix_lbl}_ontop_180deg.traj",
                 ]
-                missing_trajs = [
-                    tf for tf in expected_trajs
-                    if not os.path.isfile(os.path.join(var.my_WORKING_DIRECTORY, tf))
-                ]
+                missing_trajs = [tf for tf in expected_trajs if tf.lower() not in existing_comb_basenames]
                 if missing_trajs:
                     canvas_state += (
-                        f"\n[ADSORPTION STAGE 2: Clean slab ('{clean_surf}', built with a_DFT) and 'adsorbates/CO_isolated.traj' "
+                        f"\n[ADSORPTION STAGE 2: Clean slab ('{clean_surf}', built with a_DFT) and '{ads_rel}' "
                         f"ALREADY exist on disk! Do NOT verify or recreate them. Missing combined .traj structure(s): {missing_trajs}. "
                         f"Your VERY NEXT step MUST assign DFT_Agent to call add_myAdsorbate(mySurfacePath='{clean_surf}', "
-                        f"adsorbatePath='adsorbates/CO_isolated.traj', ...) to create '{missing_trajs[0]}'.]"
+                        f"adsorbatePath='{ads_rel}', ...) to create '{missing_trajs[0]}'.]"
                     )
                 elif not os.path.isfile(os.path.join(var.my_WORKING_DIRECTORY, "convergence_test.csv")) and not pending_jobs:
                     canvas_state += (
-                        "\n[ADSORPTION STAGE 3: All 6 combined .traj structures exist on disk, but the slab convergence test "
-                        "has NOT been analyzed yet! Assign DFT_Agent to create a template .pwi for Pt_CO_fcc_0deg.traj "
+                        f"\n[ADSORPTION STAGE 3: All 6 combined .traj structures exist on disk, but the slab convergence test "
+                        f"has NOT been analyzed yet! Assign DFT_Agent to create a template .pwi for {expected_trajs[0]} "
                         "and call generate_convergence_test(kspacing=[0.1, 0.2, 0.3], ecutwfc=[40, 60, 80, 100, 120]), "
                         "then submit via HPC_Agent and run get_kspacing_ecutwfc.]"
                     )
@@ -1199,7 +1251,7 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
     seen_canvas_keys = set()
 
     raw_plan = list(state.get("plan", []) or [])
-    _last_disp_live = state.get("last_dispatched")
+    _last_disp_live = _LAST_DISPATCHED_STEP.get(var.my_WORKING_DIRECTORY)
     _last_past_live = str(state["past_steps"][-1].step) if state.get("past_steps") else ""
     _last_failed_live = (
         "job failed:" in _last_past_live.lower()
@@ -1214,6 +1266,7 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             _last_disp_live
             and not _last_failed_live
             and _head_ag == _last_disp_live[0]
+            and not (_head_ag == "HPC_Agent" and pending_jobs)
             and _step_word_jaccard(_head_txt, _last_disp_live[1]) >= 0.72
             and not _steps_differ_in_config_target(_head_txt, _last_disp_live[1])
         )

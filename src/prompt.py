@@ -27,7 +27,7 @@ dft_agent_prompt = """
                 Find the correct pseudopotential filename using the tool provided (do not report the absolute path).
                 Generate the quantum espresso input file with proper ASE tool. Pay attention to calculation type and functional choice.
                 Always generate conventional cell with ibrav=0 and do not use celldm and angstrom at the same time.
-                If the system involves hubbard U correction, specify starting magnetization in SYSTEM card and hubbard U parameters in HUBBARD card, and use the pre-defined hubbard correction tool.
+                If the system involves Hubbard U correction, specify starting magnetization in the SYSTEM card and Hubbard U parameters via additional_input.
                 Save all the files in pwi format and into job list and report to supervisor to let HPC Agent to submit the job. 
                 generate convergence test scripts with a tool.
                 determine the most optimal settings based on the convergence test.
@@ -90,7 +90,14 @@ def build_qe_submission_example(config: Optional[Dict[str, Any]] = None) -> str:
 
 
 def build_hpc_agent_prompt(config: Optional[Dict[str, Any]] = None) -> str:
-    """Build the system prompt for ``HPC_Agent`` from the active cluster configuration."""
+    """Build the system prompt for ``HPC_Agent`` from the active cluster configuration.
+
+    Adapts core/runtime sizing guidance automatically to the target cluster:
+    GPU clusters with 1 MPI rank per GPU (``max_cores_per_node == 1``, e.g.
+    ICM UW Rysy) receive strict ``nnodes=1, ntasks=1`` instructions, whereas
+    multi-core CPU clusters (e.g. ICM UW Topola) receive atom-count and
+    cell-volume-aware sizing rules.
+    """
     cfg = get_hpc_config(config)
     resources_desc = build_hpc_resources_description(config)
     qe_example = build_qe_submission_example(config)

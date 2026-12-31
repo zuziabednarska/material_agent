@@ -1,6 +1,18 @@
 """DFT atomic structure, surface/adsorbate, pseudopotential, and QE input generation tools.
 
-Bound to ``DFT_Agent`` in :mod:`src.agent_workflow.graph`.
+Bound to ``DFT_Agent`` in :mod:`src.agent_workflow.graph`. Enforces first-principles
+physics and reliability safeguards including:
+    * Lattice alias normalization (``dia`` -> ``diamond``) and automatic CANVAS tracking.
+    * First-principles bulk ``a_DFT`` self-consistency guard for adsorption slabs,
+      clean-surface and 1/4-ML coverage guards, steric-clash rejection, and
+      automatic ``+z`` lift for intentionally tilted/horizontal adsorbate rotations.
+    * SSSP/GBRV/PSlibrary/ONCV UPF element-matching validation (blocks silent
+      species-to-UPF mismatches) and automatic CANVAS registration.
+    * 3-way stoichiometry validation, ``8x`` USPP/PAW ``ecutrho``, ``k=1`` along
+      vacuum axes, automatic ``nspin=2`` for bulk ferromagnets (Fe/Co/Ni),
+      metallic 2D slab stability defaults (``smearing``, ``local-TF``,
+      ``mixing_beta=0.3``, ``nosym``, ``forc_conv_thr=2e-3``), isolated per-job
+      ``./out/<stem>`` directories, and EOS Cartesian coordinate scaling + dedup.
 """
 
 import contextlib
@@ -106,25 +118,40 @@ def generateSurface_and_getPossibleSite(species: Annotated[str, "Element symbol"
 
     effective_a_dict = dict(a_dict) if isinstance(a_dict, dict) else {}
     dft_a = _lookup_dft_lattice_constant(species, var.my_WORKING_DIRECTORY)
+    active_prompt = str(getattr(var, "CURRENT_USER_PROMPT", "") or "")
+    is_adsorption_task = (not active_prompt.strip()) or bool(re.search(r"\badsor[bp]", active_prompt, re.IGNORECASE))
     if dft_a is None:
-        return (
-            f"First-principles self-consistency guard: no DFT-computed bulk equilibrium lattice constant "
-            f"for '{species}' exists in 'lattice_constant.json' yet! Building a DFT slab from an experimental "
-            f"or guessed lattice parameter (e.g., {effective_a_dict.get(species, 3.92)} A) introduces artificial "
-            "lateral strain (~1-2% in PBE) that shifts surface adsorption energies and site preferences by "
-            "30-50 meV. You MUST compute the bulk equilibrium lattice constant a_DFT FIRST with the EXACT "
-            "SAME XC functional and pseudopotential: "
-            f"(1) init_structure_data('{species}', '{crystal_structures}', <initial_a>) -> "
-            f"(2) find_pseudopotential('{species}') -> "
-            "(3) write_QE_script_w_ASE(..., calculation='scf', ecutwfc=100, kspacing=0.15, input_dft=<same XC>, ready_to_run_job=False) -> "
-            "(4) generate_eos_test(..., kspacing=0.15, ecutwfc=100) -> (5) HPC_Agent -> (6) calculate_lc(...) -> "
-            "then call generateSurface_and_getPossibleSite using that computed a_DFT."
-        )
-    # Enforce the DFT-computed equilibrium lattice constant automatically (zero experimental strain)
-    effective_a_dict[species] = round(dft_a, 6)
-    CANVAS.write(f"surface_lattice_a_{species}", round(dft_a, 6), overwrite=True)
+        if is_adsorption_task or species not in effective_a_dict:
+            return (
+                f"First-principles self-consistency guard: no DFT-computed bulk equilibrium lattice constant "
+                f"for '{species}' exists in 'lattice_constant.json' yet! Building a DFT slab from an experimental "
+                f"or guessed lattice parameter (e.g., {effective_a_dict.get(species, 3.92)} A) introduces artificial "
+                "lateral strain (~1-2% in PBE) that shifts surface adsorption energies and site preferences by "
+                "30-50 meV. You MUST compute the bulk equilibrium lattice constant a_DFT FIRST with the EXACT "
+                "SAME XC functional and pseudopotential: "
+                f"(1) init_structure_data('{species}', '{crystal_structures}', <initial_a>) -> "
+                f"(2) find_pseudopotential('{species}') -> "
+                "(3) write_QE_script_w_ASE(..., calculation='scf', ecutwfc=100, kspacing=0.15, input_dft=<same XC>, ready_to_run_job=False) -> "
+                "(4) generate_eos_test(..., kspacing=0.15, ecutwfc=100) -> (5) HPC_Agent -> (6) calculate_lc(...) -> "
+                "then call generateSurface_and_getPossibleSite using that computed a_DFT."
+            )
+        effective_a_dict[species] = round(float(effective_a_dict[species]), 6)
+        a_source = "caller a_dict"
+    else:
+        # Enforce the DFT-computed equilibrium lattice constant automatically (zero experimental strain)
+        effective_a_dict[species] = round(dft_a, 6)
+        a_source = "bulk DFT EOS"
+    CANVAS.write(f"surface_lattice_a_{species}", effective_a_dict[species], overwrite=True)
 
     effective_fixed_layers = max(0, min(int(n_fixed_layers), max(0, effective_dim[-1] - 1)))
+
+    builder_name = f"{crystal_structures}{facets}"
+    func = getattr(ase.build, builder_name, None)
+    if func is None:
+        return (
+            f"Unsupported surface builder 'ase.build.{builder_name}': "
+            f"check crystal_structures='{crystal_structures}' and facets='{facets}'."
+        )
 
     surface_dict = generate_surface_structures(
         species_list=[species],
@@ -141,10 +168,9 @@ def generateSurface_and_getPossibleSite(species: Annotated[str, "Element symbol"
     WORKING_DIRECTORY = var.my_WORKING_DIRECTORY
     DirOfInterests = WORKING_DIRECTORY.split('/')[-1]
 
-    mySurface = surface_dict[species][f'{crystal_structures}{facets}']["structure"]
+    mySurface = surface_dict[species][builder_name]["structure"]
     mySites = mySurface.info['adsorbate_info']['sites']
 
-    func = eval(f"ase.build.{crystal_structures}{facets}")
     tmpAtom = func(species, size=(1, 1, 1), a=effective_a_dict[species])
     for site in mySites.keys():
         mySites[site] = np.sum(tmpAtom.cell * [mySites[site][0], mySites[site][1], 0], axis=0)[:2]
@@ -155,18 +181,19 @@ def generateSurface_and_getPossibleSite(species: Annotated[str, "Element symbol"
 
     mySites_str = output_capture.getvalue()
 
-    CANVAS.write('Possible_CO_site_on_Pt_surface', mySites)
+    sites_canvas_key = f"possible_sites_{species}_{builder_name}"
+    CANVAS.write(sites_canvas_key, mySites, overwrite=True)
 
-    absPath = surface_dict[species][f'{crystal_structures}{facets}']['traj_file_path']
+    absPath = surface_dict[species][builder_name]['traj_file_path']
     if not os.path.isfile(absPath) or os.path.getsize(absPath) == 0:
         return f"Error: generated surface file was not written to disk at {absPath}."
     relaPath = absPath.split(f'{DirOfInterests}/')[-1]
     CANVAS.write("clean_surface_path", relaPath, overwrite=True)
     return (
         f"the surface generated is saved at {relaPath} "
-        f"(a_DFT={effective_a_dict[species]:.5f} A from bulk DFT EOS, supercell_dim={effective_dim}, "
+        f"(a={effective_a_dict[species]:.5f} A from {a_source}, supercell_dim={effective_dim}, "
         f"nat={len(mySurface)}, n_fixed_layers={effective_fixed_layers}, "
-        f"recorded on CANVAS under 'clean_surface_path'), "
+        f"recorded on CANVAS under 'clean_surface_path' and '{sites_canvas_key}'), "
         f"available adsorbate sites are: {mySites_str}"
     )
 

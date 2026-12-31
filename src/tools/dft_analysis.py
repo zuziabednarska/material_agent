@@ -1,6 +1,17 @@
 """DFT post-processing, convergence selection, EOS, adsorption energy, and BEEF-vdW analysis tools.
 
-Bound to ``DFT_Agent`` in :mod:`src.agent_workflow.graph`.
+Bound to ``DFT_Agent`` in :mod:`src.agent_workflow.graph`. Provides:
+    * :func:`get_convergence_suggestions` — bounded (12k-char) LLM convergence diagnostics.
+    * :func:`get_kspacing_ecutwfc` — deterministic ``meV/atom`` convergence selection
+      with unit-confusion guard and ``convergence_summary.json`` / ``.csv`` output.
+    * :func:`calculate_lc` — ASE ``EquationOfState`` fitting for cubic and non-cubic
+      cells (volume deduplication, physicality checks, ``lattice_constant.json``,
+      and per-crystal ``volume_vs_energy_<formula>.png`` plots).
+    * :func:`calculate_formation_E` — cutoff-consistency verification, elemental and
+      multi-species slab support, and cumulative ``adsorption_energies.json`` ledger.
+    * :func:`analyze_BEEF_result` — 2000-member BEEF-vdW ensemble uncertainty
+      quantification (``beef_analysis.json``, ``energies.csv``, headless Agg plot).
+    * :func:`read_energy_from_output` — bounds-checked converged energy reader.
 """
 
 import json
@@ -203,16 +214,36 @@ def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation fil
             f"calculate_formation_E."
         )
 
+    from collections import Counter
+
     slab_total_energy = float(slab.get_potential_energy())
-    slabEnergy = slab_total_energy / len(slab)
     adsorbateEnergy = float(adsorbate.get_potential_energy())
     systemEnergy = float(system.get_potential_energy())
 
-    # assume slab only has one species
-    slabSpecies = slab.numbers[0]
-    NslabInSystem = system.numbers.tolist().count(slabSpecies)
+    slab_counts = Counter(slab.get_chemical_symbols())
+    ads_counts = Counter(adsorbate.get_chemical_symbols())
+    sys_counts = Counter(system.get_chemical_symbols())
 
-    formationEnergy = float(systemEnergy - slabEnergy * NslabInSystem - adsorbateEnergy)
+    if sys_counts == (slab_counts + ads_counts):
+        slab_scale = 1.0
+        NslabInSystem = int(len(slab))
+    elif len(slab_counts) == 1:
+        slabSpecies = slab.numbers[0]
+        NslabInSystem = int(system.numbers.tolist().count(slabSpecies))
+        slab_scale = float(NslabInSystem) / float(len(slab))
+    else:
+        # Multi-species slab (alloy or oxide) with possible supercell scaling
+        remaining = sys_counts - ads_counts
+        ratios = [remaining[el] / cnt for el, cnt in slab_counts.items() if cnt > 0]
+        if not ratios or any(r <= 0 for r in ratios) or (max(ratios) - min(ratios) > 1e-6):
+            return (
+                f"Stoichiometry mismatch in calculate_formation_E: system ({dict(sys_counts)}) "
+                f"is not a consistent multiple of slab ({dict(slab_counts)}) + adsorbate ({dict(ads_counts)})."
+            )
+        slab_scale = float(ratios[0])
+        NslabInSystem = int(round(slab_scale * len(slab)))
+
+    formationEnergy = float(systemEnergy - slab_total_energy * slab_scale - adsorbateEnergy)
 
     verified_ecutwfc = round(present_ecutwfc[0], 4) if present_ecutwfc else None
     verified_ecutrho = round(present_ecutrho[0], 4) if present_ecutrho else None
@@ -359,7 +390,31 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
             f"Unphysical EquationOfState fit (v0={v0}, B={B}): check that EOS energies form a convex parabola "
             f"around the equilibrium volume (volumes={volume_list}, energies={energy_list})."
         )
-    lc = float(v0) ** (1.0 / 3.0)
+    cell_lengths = last_atom.cell.lengths()
+    cell_angles = last_atom.cell.angles()
+    is_cubic = (
+        len(cell_lengths) == 3
+        and (max(cell_lengths) - min(cell_lengths) < 1e-3)
+        and all(abs(ang - 90.0) < 0.1 for ang in cell_angles)
+    )
+    if is_cubic:
+        lc = float(v0) ** (1.0 / 3.0)
+        extra_cell_fields = {}
+        noncubic_note = ""
+    else:
+        # Isotropic EOS scaling (V / V_last = s^3) recovers equilibrium a, b, c for non-cubic cells (e.g., HCP)
+        scale_opt = (float(v0) / float(last_atom.get_volume())) ** (1.0 / 3.0)
+        a_eq = float(cell_lengths[0]) * scale_opt
+        b_eq = float(cell_lengths[1]) * scale_opt
+        c_eq = float(cell_lengths[2]) * scale_opt
+        lc = a_eq
+        extra_cell_fields = {
+            "b_angstrom": round(b_eq, 6),
+            "c_angstrom": round(c_eq, 6),
+            "c_over_a": round(c_eq / a_eq, 6) if a_eq > 0 else None,
+        }
+        noncubic_note = f", b = {b_eq:.4f} Å, c = {c_eq:.4f} Å"
+
     # ASE EquationOfState returns B in eV/A^3; 1 eV/A^3 = 160.2176634 GPa
     B_gpa = float(B) * 160.2176634
 
@@ -374,6 +429,7 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
 
     lc_dict[str(last_atom.symbols)] = {
         "lattice_constant_angstrom": round(lc, 6),
+        **extra_cell_fields,
         "V0_angstrom3": round(float(v0), 6),
         "E0_eV": round(float(e0), 6),
         "B_GPa": round(B_gpa, 3),
@@ -385,7 +441,7 @@ def calculate_lc(jobFileIdx: Annotated[List[int], "indexs of files in the finish
     CANVAS.write("lattice_constants", lc_dict, overwrite=True)
 
     return (
-        f"The equilibrium lattice constant is {lc:.4f} Å "
+        f"The equilibrium lattice constant is {lc:.4f} Å{noncubic_note} "
         f"(V0 = {v0:.3f} Å^3, E0 = {e0:.6f} eV, B = {B_gpa:.2f} GPa; "
         f"fitted from {len(pairs)} EOS jobs: {[p[2] for p in pairs]}; saved to lattice_constant.json)"
     )

@@ -12,7 +12,9 @@ Execution flow:
        ``AUTO_DOWNLOAD_PSEUDOS`` is enabled).
     4. Creates a fresh, unique timestamped run folder inside ``RUNS_DIR``
        (or legacy ``WORKING_DIR``) without deleting previous experiments
-       (or reuses ``--working-dir`` when provided), and initializes
+       (or reuses ``--working-dir`` when provided, preloading any existing
+       ``lattice_constant.json`` for clean multi-crystal resume without
+       carrying over stale ``canvas.pickle`` queues), and initializes
        ``resource_suggestions.db``, ``run_metadata.json``, ``CANVAS``, and
        token usage counters inside that folder.
     5. Compiles the LangGraph Plan-and-Execute workflow via
@@ -170,6 +172,7 @@ if __name__ == "__main__":
         )
     var.my_WORKING_DIRECTORY = WORKING_DIRECTORY
     var.OTHER_GLOBAL_VARIABLES["WORKING_DIR"] = WORKING_DIRECTORY
+    var.CURRENT_USER_PROMPT = selected_task
 
     banner = "##  Working directory: " + WORKING_DIRECTORY + " ##"
     print("#" * len(banner))
@@ -206,7 +209,7 @@ if __name__ == "__main__":
         "supervisor_model": config.get("SUPERVISOR_MODEL") or model_name,
         "worker_model": config.get("WORKER_MODEL") or model_name,
         "temperature": config.get("LLM_TEMPERATURE"),
-        "seed": config.get("LLM_SEED", 42 if float(config.get("LLM_TEMPERATURE", 0.0)) == 0.0 else None),
+        "seed": config.get("LLM_SEED", 42 if float(config.get("LLM_TEMPERATURE") if config.get("LLM_TEMPERATURE") is not None else 0.0) == 0.0 else None),
         "single_tool_execution": True,
         "reasoning_effort": config.get("LLM_REASONING_EFFORT"),
         "pseudo_dir": config.get("PSEUDO_DIR"),

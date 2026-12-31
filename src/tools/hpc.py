@@ -6,7 +6,8 @@ Bound to ``HPC_Agent`` in :mod:`src.agent_workflow.graph`. Implements:
     * :func:`add_resource_suggestion` — cluster-validated SQLite resource storage
       with programmatic RAM/core/runtime safety floors.
     * :func:`submit_and_monitor_job` — cluster-agnostic ``[HPC Auto-Fill]`` for
-      missing pending rows, dynamic QE host-RAM calibration
+      missing pending rows, automatic ``pysqa`` SLURM template refresh, dynamic
+      QE host-RAM calibration
       (:func:`_estimate_qe_mem_per_cpu_mb`), automatic GPU BFGS warm-resume
       wrapper (:func:`_wrap_relax_script_with_auto_resume`), ``squeue`` fallback
       polling, and 5-point ``.pwo`` verification (``JOB DONE.``, ``bfgs converged``,

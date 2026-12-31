@@ -43,14 +43,6 @@ _DFT_CREATE_PWI_STEP_RE = re.compile(
     r"\b(?:generate|write|create)\b[^.\n]{0,140}(?:\.pwi\b|\b(?:pwi|qe\s+input|relax(?:ation)?\s+input|scf\s+input|input\s+(?:file|files|script|scripts)|convergence\s+test\s+input|eos\s+input)\b)",
     re.IGNORECASE,
 )
-_DFT_CREATE_TRAJ_STEP_RE = re.compile(r"\b(?:add_myadsorbate|generate_myadsorbate|generateSurface|adsorb|place|orient|config)\b", re.IGNORECASE)
-
-
-def _scan_artifact_files(working_dir: str) -> tuple[Set[str], Set[str]]:
-    """Return ``(relative_paths_lower, basenames_lower)`` for all non-empty artifact files."""
-    rel_paths, basenames, _ = _scan_artifact_files_with_mtimes(working_dir)
-    return rel_paths, basenames
-
 
 def _scan_artifact_files_with_mtimes(working_dir: str) -> tuple[Set[str], Set[str], dict]:
     """Return ``(relative_paths_lower, basenames_lower, {basename_lower: mtime_ns})``."""

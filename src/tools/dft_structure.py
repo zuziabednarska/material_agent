@@ -11,8 +11,10 @@ physics and reliability safeguards including:
     * 3-way stoichiometry validation, ``8x`` USPP/PAW ``ecutrho``, ``k=1`` along
       vacuum axes, automatic ``nspin=2`` for bulk ferromagnets (Fe/Co/Ni),
       metallic 2D slab stability defaults (``smearing``, ``local-TF``,
-      ``mixing_beta=0.3``, ``nosym``, ``forc_conv_thr=2e-3``), isolated per-job
-      ``./out/<stem>`` directories, and EOS Cartesian coordinate scaling + dedup.
+      ``mixing_beta=0.3``, ``nosym``, ``forc_conv_thr=2e-3``), QE 7.1+/7.2+
+      ``HUBBARD`` card generation via ``additional_input``, isolated per-job
+      ``./out/<stem>`` directories, and EOS Cartesian coordinate scaling +
+      vacuum-aware k-grids + dedup.
 """
 
 import contextlib
@@ -382,7 +384,7 @@ def add_myAdsorbate(mySurfacePath: Annotated[str, "Path to the surface structure
                         )
         return _min_d, _clashes
 
-    # For intentional tilted/horizontal rotations (e.g. 90 deg in userMessage_10),
+    # For intentional tilted/horizontal rotations (e.g. 90 deg in multi-orientation adsorption workflows),
     # gently lift the adsorbate along +z in 0.10 A increments until every adsorbate-surface
     # pair satisfies >= 0.92 * (r_a + r_s), preventing SCF divergence without blocking valid 90 deg configs.
     z_lifted = 0.0

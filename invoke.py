@@ -195,8 +195,8 @@ if __name__ == "__main__":
                 print(f"[Resume] Warning: could not preload lattice_constant.json: {_exc}")
 
         # Preload already-converged .pwi.pwo outputs into CANVAS['finished_job_list'] so
-        # follow-up prompts (e.g. userMessage_2 -> get_kspacing_ecutwfc, userMessage_3 -> calculate_lc)
-        # work seamlessly with --working-dir while excluding unconverged/failed jobs (e.g. userMessage_11).
+        # follow-up prompts (e.g. get_kspacing_ecutwfc or calculate_lc in a resumed directory)
+        # work seamlessly with --working-dir while excluding unconverged/failed debug jobs.
         try:
             from src.tools.hpc import _verify_qe_job_output
             from src.agent_workflow.supervisor import (
@@ -217,7 +217,14 @@ if __name__ == "__main__":
                 if _ok:
                     _preloaded_finished.append(_pwi_name)
             if _preloaded_finished:
-                CANVAS.write("finished_job_list", _preloaded_finished, overwrite=True)
+                # finished_job_list is read-only in CANVAS.write() (to prevent LLM tampering),
+                # so update CANVAS.canvas directly and persist via CANVAS.write() below.
+                CANVAS.canvas["finished_job_list"] = _preloaded_finished
+                CANVAS.write(
+                    "ready_to_run_job_list",
+                    list(CANVAS.canvas.get("ready_to_run_job_list", [])),
+                    overwrite=True,
+                )
                 print(
                     f"[Resume] Preloaded {len(_preloaded_finished)} converged job(s) "
                     f"into CANVAS['finished_job_list']"

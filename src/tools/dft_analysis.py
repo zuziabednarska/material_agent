@@ -10,7 +10,8 @@ Bound to ``DFT_Agent`` in :mod:`src.agent_workflow.graph`. Provides:
     * :func:`calculate_formation_E` — cutoff-consistency verification, elemental and
       multi-species slab support, and cumulative ``adsorption_energies.json`` ledger.
     * :func:`analyze_BEEF_result` — 2000-member BEEF-vdW ensemble uncertainty
-      quantification (``beef_analysis.json``, ``energies.csv``, headless Agg plot).
+      quantification with cutoff-consistency and integer supercell/stoichiometry
+      guards (``beef_analysis.json``, ``energies.csv``, headless Agg plot).
     * :func:`read_energy_from_output` — bounds-checked converged energy reader.
 """
 
@@ -275,7 +276,7 @@ def calculate_formation_E(slabFilePath: Annotated[str, "the slab calculation fil
 
     # Also maintain a cumulative multi-configuration ledger (adsorption_energies.json)
     # sorted from most stable (most negative E_ads) to least stable so multi-site /
-    # multi-orientation workflows (userMessage_9, userMessage_10) never overwrite prior results.
+    # multi-site and multi-orientation adsorption workflows never overwrite prior results.
     ledger_path = os.path.join(working_directory, "adsorption_energies.json")
     existing_entries = {}
     if os.path.isfile(ledger_path):

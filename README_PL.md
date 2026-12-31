@@ -165,7 +165,6 @@ Pliki pasujące do wzorca `config/*.local.yaml` są wykluczone z Gita (`.gitigno
    LLM_TIMEOUT: 120
    LLM_MAX_TOKENS: 2048
 
-   TASK_NAME: 'testMessage'
    PSEUDO_DIR: './pseudos'
    AUTO_DOWNLOAD_PSEUDOS: true
    RUNS_DIR: './runs'
@@ -204,16 +203,14 @@ Główny skrypt `invoke.py` obsługuje następujące flagi z linii poleceń:
 
 | Flaga / argument | Opis | Przykład |
 |---|---|---|
-| `prompt` *(argument pozycyjny)* | Własne polecenie naukowe w cudzysłowie (najwyższy priorytet; nadpisuje `TASK_NAME` z `.yaml`). | `python invoke.py "Calculate the lattice constant for BCC Li..."` |
-| `-p`, `--prompt "<tekst>"` | Własne polecenie naukowe (równoważne argumentowi pozycyjnemu, czytelniejsze w skryptach SLURM). | `--prompt "Generate a QE input script..."` |
-| `-t`, `--task <nazwa>` | Wybór gotowego zadania z listy `TASKS` w `invoke.py` (`testMessage`, `userMessage_1`–`userMessage_12`). Nie łączyć z `--prompt`. | `--task userMessage_6` |
-| `-c`, `--config <plik>` | Nazwa pliku `.yaml` w `./config/` lub pełna ścieżka do konfiguracji (alternatywnie zmienna środowiskowa `DREAMS_CONFIG`). | `--config ollama.local.yaml` |
+| `prompt` *(argument pozycyjny)* | Polecenie naukowe w cudzysłowie przekazywane bezpośrednio z linii poleceń (wymagane, jeśli nie podano `-p` ani `--prompt-file`). | `python invoke.py "Calculate the lattice constant for BCC Li..."` |
+| `-p`, `--prompt "<tekst>"` | Polecenie naukowe (równoważne argumentowi pozycyjnemu, czytelniejsze w skryptach SLURM). | `--prompt "Generate a QE input script..."` |
+| `--prompt-file <ścieżka>` | Wczytanie treści polecenia naukowego z pliku tekstowego (wygodne dla długich promptów wielokryształowych). | `--prompt-file my_prompt.txt` |
+| `--working-dir <ścieżka>` | Wznowienie istniejącego katalogu uruchomienia (automatycznie wczytuje `lattice_constant.json` oraz zbieżne zadania `*.pwi.pwo` do `CANVAS['finished_job_list']`). | `--working-dir runs/2026-12-30_...` |
+| `-c`, `--config <plik>` | Nazwa pliku `.yaml` w `./config/` lub pełna ścieżka do konfiguracji (alternatywnie zmienna środowiskowa `DREAMS_CONFIG`). | `--config rysy.local.yaml` |
 | `-h`, `--help` | Wyświetla pomoc i listę dostępnych opcji. | `python invoke.py --help` |
 
-**Kolejność priorytetów wyboru zadania:**
-1. własny prompt (`prompt` lub `--prompt`),
-2. gotowe zadanie (`--task`),
-3. domyślne `TASK_NAME` z pliku `.yaml` (domyślnie `testMessage`).
+**Wymaganie promptu:** `invoke.py` uruchamia eksperymenty wyłącznie na podstawie promptu przekazanego z linii poleceń (`prompt`, `-p`/`--prompt` lub `--prompt-file`). Brak promptu kończy się czytelnym komunikatem błędu CLI.
 
 **Najważniejsze opcje w pliku `.yaml`:**
 * `LLM_MODEL` (oraz opcjonalnie `SUPERVISOR_MODEL` / `WORKER_MODEL`, jeśli chcesz rozdzielić modele między kierownika i pracowników),
@@ -325,7 +322,7 @@ Następnie wyślij skrypt do kolejki:
 sbatch run_moje_zadanie.sl
 ```
 
-*(Analogicznie możesz uruchomić dowolne gotowe zadanie z listy autorów, używając flagi `--task`, np.: `sbatch slurm.sl --config ollama.local.yaml --task userMessage_6`.)*
+*(Dłuższe prompty można też zapisać w pliku tekstowym i przekazać przez `--prompt-file`, np.: `sbatch slurm_rysy.sl --prompt-file my_prompt.txt`.)*
 
 ### 7.3. Monitorowanie, pauzowanie i zatrzymywanie zadań
 
@@ -352,7 +349,7 @@ Każde uruchomienie programu tworzy **nowy, niezależny folder** w `./runs/` (po
 ```text
 runs/YYYY-MM-DD_HH-MM-SS_custom_prompt_<nazwa_modelu>/
 ```
-*(Dla gotowego zadania z `--task` zamiast `custom_prompt` pojawia się nazwa zadania, np. `userMessage_6`.)*
+*(Jeśli w konfiguracji `.yaml` ustawiono pole `RUN_NAME`, zastępuje ono domyślną etykietę `custom_prompt_<model>`.)*
 
 ### Zawartość katalogu uruchomienia po pełnym zadaniu
 

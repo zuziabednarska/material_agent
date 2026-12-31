@@ -79,7 +79,9 @@ def create_pysqa_prerequisites(
     Generates clean SLURM directives (without trailing inline comments) using
     values resolved via :func:`get_hpc_config`, supporting login-shell module
     loading (``#!/bin/bash -l``), optional ``--account`` grants, explicit
-    ``--chdir``, and optional cluster-specific ``HPC_EXTRA_SBATCH`` lines.
+    ``--chdir``, optional cluster-specific ``HPC_EXTRA_SBATCH`` lines, parent
+    SLURM environment sanitization (``unset SLURM_*``), ``OMP_NUM_THREADS=1``
+    (prevents NVHPC OpenMP+OpenACC deadlocks on GPU), and ``set -eo pipefail``.
 
     Args:
         WORKING_DIRECTORY (str): Target directory where template files are created.

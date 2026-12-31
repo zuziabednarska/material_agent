@@ -216,8 +216,10 @@ def select_k_ecut(convergence_data: pd.DataFrame, error_threshold: float, natom:
 def read_BEEF_output(file_path: str):
     """Parse a Quantum ESPRESSO BEEF-vdW output file and extract ensemble energies.
 
-    Reads the reference total energy via ASE and adds each of the 2000 ensemble
-    energy perturbations printed under ``BEEFens 2000 ensemble energies``.
+    Reads the reference total energy (in eV) via ASE and adds each of the 2000
+    ensemble energy perturbations printed under ``BEEFens 2000 ensemble energies``
+    after converting Quantum ESPRESSO's Rydberg perturbations to eV via
+    ``ase.units.Ry``.
 
     Args:
         file_path (str): Path to the Quantum ESPRESSO ``.pwo`` output file.

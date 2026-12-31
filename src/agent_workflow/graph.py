@@ -81,8 +81,10 @@ def create_planning_graph(config: dict) -> StateGraph:
     LLMs, configures ``Supervisor`` with flat structured output (:class:`Act` /
     :class:`FinalAct`, ``method="json_schema"``, ``include_raw=True``) plus
     live ``CANVAS``/file grounding and bounded ``read_files`` inspection, binds
-    ``DFT_Agent`` (17 tools) and ``HPC_Agent`` (6 tools), wires edges so workers
-    always report back to ``Supervisor``, and compiles the graph.
+    ``DFT_Agent`` (17 tools) and ``HPC_Agent`` (6 tools) in strict single-tool
+    execution mode (``parallel_tool_calls=False`` + :class:`SingleToolNode`),
+    wires edges so workers always report back to ``Supervisor``, and compiles
+    the graph.
 
     Args:
         config (dict): Configuration dictionary loaded via :func:`src.utils.load_config`.

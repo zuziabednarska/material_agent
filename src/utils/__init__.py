@@ -9,6 +9,7 @@ point re-exports all utilities from their focused thematic submodules:
 * :mod:`src.utils.tokens` — Deduplicated LLM token usage tracking and summary formatting.
 * :mod:`src.utils.physics` — SSSP pseudopotential provisioning and DFT/BEEF analysis helpers.
 * :mod:`src.utils.hpc` — Cluster-agnostic SLURM config, ``pysqa`` templates, and SQLite resource database helpers.
+* :mod:`src.utils.qe_resume` — Standalone pure-Python helper invoked inside SLURM batch scripts for automatic BFGS warm-restarts after GPU VRAM exhaustion.
 """
 
 from src.utils.config import (

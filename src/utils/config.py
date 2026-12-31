@@ -60,7 +60,7 @@ def create_run_directory(
     Args:
         base_dir (str): Parent directory where experiment run folders are stored
             (e.g. ``"./runs"``).
-        task_name (str): Name of the selected task (e.g. ``"testMessage"``).
+        task_name (str): Label for the run (e.g. ``"custom_prompt"``).
         model_name (str | None): Optional LLM identifier (short tail used in folder name).
         run_name (str | None): Optional custom label overriding ``<task>_<model>``.
 

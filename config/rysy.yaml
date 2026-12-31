@@ -1,7 +1,7 @@
 ## ICM UW Rysy 100% GPU cluster configuration template for DREAMS (no secrets/grant ID!)
 # Runs BOTH:
 #   1) Local Apptainer Ollama server (`~/llm/containers/ollama.sif`, 0.6.8) on 1x V100 32 GB
-#      (`--gres=gpu:volta:1 --constraint=volta32G`, `OLLAMA_CONTEXT_LENGTH=16384`), AND
+#      (`--gres=gpu:volta:1 --constraint=volta32G`, `OLLAMA_CONTEXT_LENGTH=32768`, `OLLAMA_NUM_PARALLEL=1`), AND
 #   2) Nested Quantum ESPRESSO 7.2 GPU-accelerated subjobs (`gpu/espresso/7.2`, NVHPC 23.7 +
 #      CUDA 12.2, `mpirun -np 1`, `OMP_NUM_THREADS=1`) on 1x Tesla V100 (`--gres=gpu:volta:1`).
 #

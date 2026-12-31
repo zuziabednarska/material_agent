@@ -104,12 +104,18 @@ class myCANVAS():
     def snapshot(self, max_chars: int = 6000, max_value_chars: int = 1000) -> str:
         """Return a bounded, human-readable snapshot of all keys/values on the canvas.
 
-        Used to give ``Supervisor`` direct read-only visibility into the shared
-        blackboard on every turn without extra tool calls.
+        Used to give ``Supervisor`` and workers direct read-only visibility into
+        the shared blackboard on every turn without extra tool calls. Scales to
+        long multi-crystal runs (300+ jobs) by showing the latest 20 entries of
+        ``finished_job_list`` with exact indices, compact ``{formula: a_0}``
+        summaries for ``lattice_constants``, and the latest 10 entries of
+        ``jobs_K_and_ecut``.
 
         Args:
-            max_chars (int): Maximum total length of the formatted snapshot.
-            max_value_chars (int): Maximum length per individual key value before truncation.
+            max_chars (int): Maximum total length of the formatted snapshot
+                (default ``6000``).
+            max_value_chars (int): Maximum length per individual key value
+                before truncation (default ``1000``).
 
         Returns:
             str: Formatted summary of the current canvas contents, or ``"(empty)"``.

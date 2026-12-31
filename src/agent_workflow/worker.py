@@ -1,4 +1,11 @@
-"""Single-step ReAct worker execution, streamed token telemetry, and tool-call retries."""
+"""Single-step ReAct worker execution, deterministic single-tool enforcement, and disk verification.
+
+Provides :class:`SingleToolNode` (strictly executes at most one tool call per
+ReAct step on the main thread), :func:`print_stream` (deduplicated token
+logging), and :func:`worker_agent_node` (tightly scoped single-step prompts,
+API/leaked-``<tool_call>`` retries, and post-turn verification against
+``CANVAS`` and disk files with ``mtime_ns`` tracking).
+"""
 
 import os
 import re
@@ -168,10 +175,14 @@ def worker_agent_node(state, agent, name, past_steps_list):
 
     Honors the ``status.txt`` pause mechanism, formats a tightly scoped single-step
     prompt (explicitly listing deferred future steps that must NOT be started in
-    this turn), streams tool/LLM responses (logging each streamed chunk once),
-    retries rejected tool-call API errors up to :data:`MAX_WORKER_TOOL_RETRIES`
-    times, appends a summary :class:`myStep` to ``past_steps_list``, and pops
-    the completed head step from ``plan`` (``plan[1:]``).
+    this turn and injecting a live ``CANVAS.snapshot()``), streams tool/LLM
+    responses with :data:`MAX_WORKER_RECURSION_LIMIT`, retries API errors and
+    leaked raw ``<tool_call>`` JSON blocks up to :data:`MAX_WORKER_TOOL_RETRIES`
+    times, verifies post-turn ``HPC_Agent`` job submission and ``DFT_Agent``
+    artifact creation/modification on disk (attaching ``[SYSTEM FILE PATH NOTE]``
+    or ``[SYSTEM VERIFICATION WARNING]`` when needed), appends the summary
+    :class:`myStep` to ``past_steps_list``, and pops the completed head step
+    from ``plan`` (``plan[1:]``).
 
     Args:
         state (PlanExecute): Current graph state containing the remaining ``plan``.

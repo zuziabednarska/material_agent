@@ -28,6 +28,7 @@ from src.tools.canvas import (
 )
 from src.tools.dft_analysis import (
     _extract_pwo_cutoffs,
+    _resolve_beef_pwo_path,
     analyze_BEEF_result,
     calculate_formation_E,
     calculate_lc,
@@ -41,6 +42,7 @@ from src.tools.dft_structure import (
     _extract_element_from_upf,
     _extract_pp_names_from_pwi_lines,
     _infer_ecutrho_multiplier,
+    _lookup_dft_lattice_constant,
     _rewrite_qe_control_isolation,
     _sanitize_qe_job_stem,
     _scale_qe_atomic_positions,
@@ -56,12 +58,14 @@ from src.tools.dft_structure import (
 )
 from src.tools.hpc import (
     _ACTIVE_PYSQA_STATES,
+    _estimate_qe_mem_per_cpu_mb,
     _format_failed_job_diagnostics,
     _query_slurm_active_ids,
     _read_qe_pwo_diagnostic,
     _read_stderr_tail,
     _verify_qe_job_output,
     _warm_restart_pwi_from_pwo,
+    _wrap_relax_script_with_auto_resume,
     add_resource_suggestion,
     read_job_input_file,
     submit_and_monitor_job,
@@ -90,6 +94,7 @@ __all__ = [
     "_extract_element_from_upf",
     "_validate_qe_pwi_template",
     "_scale_qe_atomic_positions",
+    "_lookup_dft_lattice_constant",
     # dft_analysis
     "get_convergence_suggestions",
     "calculate_formation_E",
@@ -98,11 +103,14 @@ __all__ = [
     "analyze_BEEF_result",
     "read_energy_from_output",
     "_extract_pwo_cutoffs",
+    "_resolve_beef_pwo_path",
     # hpc
     "read_job_input_file",
     "add_resource_suggestion",
     "submit_and_monitor_job",
     "_ACTIVE_PYSQA_STATES",
+    "_estimate_qe_mem_per_cpu_mb",
+    "_wrap_relax_script_with_auto_resume",
     "_query_slurm_active_ids",
     "_read_stderr_tail",
     "_read_qe_pwo_diagnostic",

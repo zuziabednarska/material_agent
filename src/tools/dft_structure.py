@@ -1132,10 +1132,13 @@ def find_pseudopotential(element: str) -> str:
 
     spList.sort()
     if len(spList) > 0:
+        primary_pp = os.path.basename(spList[0])
+        canvas_key = f"pseudopotential_{target_element}"
+        CANVAS.write(canvas_key, primary_pp, overwrite=True)
         ans = f'The pseudopotential file for {target_element} is:\n'
         for sp in spList:
             ans += f'{sp}\n'
-        ans += f'under {resolved_pseudo_dir}'
+        ans += f"under {resolved_pseudo_dir} (recorded on CANVAS under '{canvas_key}': '{primary_pp}')"
         return ans
     else:
         return f"Could not find pseudopotential for {target_element}"

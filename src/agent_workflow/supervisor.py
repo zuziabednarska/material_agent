@@ -757,14 +757,110 @@ def _validate_supervisor_action(
 
 
 
+_HEAVY_DFT_ACTION_RE = re.compile(
+    r"\b(?:convergence|eos|equation[- ]of[- ]state|surface|slab|adsorb|write_qe|generate_convergence|generate_eos|calculate_lc|calculate_formation|get_kspacing|analyze_beef|beef|relax|scf|\.pwi)\b",
+    re.IGNORECASE,
+)
+
+
+def _canvas_has_pseudo_for_element(canvas_dict: Optional[dict], element: str) -> bool:
+    if not canvas_dict or not element:
+        return False
+    el_low = element.lower()
+    upf_pat = re.compile(rf"(?:^|[^a-z0-9]){re.escape(el_low)}[_.-][a-z0-9_.-]*\.upf\b", re.IGNORECASE)
+    for k, v in canvas_dict.items():
+        ks = str(k or "")
+        if ks.lower() == f"pseudopotential_{el_low}" and isinstance(v, str) and v.lower().endswith(".upf"):
+            return True
+        if upf_pat.search(ks):
+            return True
+        if isinstance(v, str) and upf_pat.search(v):
+            return True
+    return False
+
+
+def _canvas_has_valid_structure_for_element(
+    canvas_dict: Optional[dict],
+    working_dir: Optional[str],
+    element: str,
+    lattice: Optional[str] = None,
+) -> bool:
+    if not canvas_dict or not working_dir or not element:
+        return False
+    el_low = element.lower()
+    expected_nat = {"bcc": 2, "fcc": 4, "diamond": 8}.get((lattice or "").lower())
+    for k, v in canvas_dict.items():
+        if not isinstance(v, str) or not v.lower().endswith(".xyz"):
+            continue
+        base = os.path.basename(v)
+        if not re.match(rf"^{re.escape(el_low)}[-_.]", base, re.IGNORECASE):
+            continue
+        if lattice and lattice.lower() not in base.lower() and lattice.lower() not in str(k).lower():
+            # Only require lattice substring if filename explicitly encodes another lattice
+            if any(other in base.lower() for other in ("bcc", "fcc", "dia", "diamond", "hcp")):
+                continue
+        fpath = v if os.path.isabs(v) else os.path.join(working_dir, v)
+        if not os.path.isfile(fpath):
+            continue
+        if expected_nat is not None:
+            try:
+                first_line = open(fpath, "r", encoding="utf-8", errors="ignore").readline().strip()
+                if int(first_line) != expected_nat:
+                    continue
+            except (OSError, ValueError):
+                continue
+        return True
+    return False
+
+
+def _is_satisfied_prereq_step(
+    st_txt: str,
+    st_ag: Optional[str],
+    user_input: Optional[str],
+    working_dir: Optional[str],
+    canvas_dict: Optional[dict],
+) -> bool:
+    """Return True if a leading DFT_Agent prerequisite step is already satisfied on CANVAS/disk."""
+    if st_ag != "DFT_Agent" or not st_txt:
+        return False
+    if _HEAVY_DFT_ACTION_RE.search(st_txt):
+        return False
+    requested = _extract_requested_lattice_systems(user_input)
+    if not requested:
+        return False
+    mentioned = []
+    for el, lat, _ in requested:
+        flags = 0 if len(el) == 1 else re.IGNORECASE
+        if re.search(rf"\b{re.escape(el)}\b", st_txt, flags):
+            mentioned.append((el, lat))
+    if not mentioned:
+        return False
+    # 1) Already-completed crystal in lattice_constant.json (multi-crystal resume)
+    if len(requested) >= 2 and working_dir:
+        completed = _get_completed_lattice_elements(working_dir)
+        if all(el in completed for el, _ in mentioned):
+            return True
+    # 2) Initial bulk structure already created on CANVAS + disk with matching atom count
+    if re.search(r"\b(?:create|build|initialize|init_structure_data|generate|verify|check|confirm)\b[^\n]{0,90}\b(?:initial\b|structure|crystal|bulk|\.xyz)\b", st_txt, re.IGNORECASE):
+        if all(_canvas_has_valid_structure_for_element(canvas_dict, working_dir, el, lat) for el, lat in mentioned):
+            return True
+    # 3) Pseudopotential already found and recorded on CANVAS
+    if re.search(r"\b(?:find|search|identify|locate|fetch|get|confirm|check|verify|register|find_pseudopotential)\b[^\n]{0,100}\bpseudopotential", st_txt, re.IGNORECASE):
+        if all(_canvas_has_pseudo_for_element(canvas_dict, el) for el, _ in mentioned):
+            return True
+    return False
+
+
 def _sanitize_supervisor_plan(
     output,
     user_input: Optional[str] = None,
     pending_jobs: Optional[List[str]] = None,
     last_dispatched: Optional[tuple] = None,
     last_past_step: Optional[str] = None,
+    working_dir: Optional[str] = None,
+    canvas_dict: Optional[dict] = None,
 ) -> None:
-    """Auto-advance past redundant leading Verify/Read-file/Duplicate steps when a multi-step plan follows."""
+    """Auto-advance past redundant leading Verify/Read-file/Duplicate/Satisfied-Prereq steps when a multi-step plan follows."""
     if getattr(output, "action_type", None) != "plan":
         return
     steps = getattr(output, "steps", None)
@@ -778,7 +874,10 @@ def _sanitize_supervisor_plan(
     while len(steps) > 1:
         st_txt = str(getattr(steps[0], "step", "") or "").strip()
         st_ag = getattr(steps[0], "agent", None)
-        is_verify_stub = bool(_PURE_FILE_VERIFY_RE.search(st_txt) and not _CONCRETE_DFT_ACTION_RE.search(st_txt))
+        is_verify_stub = bool(
+            (_PURE_FILE_VERIFY_RE.search(st_txt) or re.search(r"^\s*(?:check|verify|inspect|confirm)\s+the\s+canvas\b", st_txt, re.IGNORECASE))
+            and not _CONCRETE_DFT_ACTION_RE.search(st_txt)
+        )
         is_dft_read_stub = bool(
             _is_convergence_debug_task(user_input)
             and st_ag == "DFT_Agent"
@@ -794,7 +893,10 @@ def _sanitize_supervisor_plan(
             and _step_word_jaccard(st_txt, last_dispatched[1]) >= 0.72
             and not _steps_differ_in_config_target(st_txt, last_dispatched[1])
         )
-        if is_verify_stub or is_dft_read_stub or is_done_dup:
+        is_satisfied_prereq = _is_satisfied_prereq_step(
+            st_txt, st_ag, user_input=user_input, working_dir=working_dir, canvas_dict=canvas_dict
+        )
+        if is_verify_stub or is_dft_read_stub or is_done_dup or is_satisfied_prereq:
             dropped.append(st_txt[:90])
             steps.pop(0)
         else:
@@ -831,6 +933,8 @@ def _invoke_supervisor_with_retry(
                 pending_jobs=pending_jobs,
                 last_dispatched=last_dispatched,
                 last_past_step=last_past_step,
+                working_dir=working_dir,
+                canvas_dict=CANVAS.canvas,
             )
             _validate_supervisor_action(
                 output,
@@ -1113,7 +1217,10 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
             and _step_word_jaccard(_head_txt, _last_disp_live[1]) >= 0.72
             and not _steps_differ_in_config_target(_head_txt, _last_disp_live[1])
         )
-        if _is_stale_verify or _is_done_dup:
+        _is_satisfied_head = _is_satisfied_prereq_step(
+            _head_txt, _head_ag, user_input=user_in_live, working_dir=var.my_WORKING_DIRECTORY, canvas_dict=CANVAS.canvas
+        )
+        if _is_stale_verify or _is_done_dup or _is_satisfied_head:
             raw_plan.pop(0)
         else:
             break

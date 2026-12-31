@@ -31,5 +31,7 @@ pseudos/*
 *.pickle
 *.pickle.txt
 
-# Local personal notes / setup cheat sheets (kept outside Git)
+# Local generated plots, benchmark prompts, and personal notes (kept outside Git)
+figures/
+tests.txt
 notatki/

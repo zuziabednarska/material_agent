@@ -171,8 +171,8 @@ def _format_steps_for_prompt(
 
 _LATTICE_CONSTANT_TASK_RE = re.compile(
     r"\b(?:calculate|compute|find|determine|obtain|predict|optimize|optimise|equilibrium)\b"
-    r"[^.\n]{0,60}\blatti[ce]*\s+constant\b"
-    r"|\blatti[ce]*\s+constant\b[^.\n]{0,40}\b(?:calculation|via\s+dft|through\s+dft|with\s+dft)\b",
+    r"[^.\n]{0,60}\blatti[ce]*\s+(?:constants?|parameters?)\b"
+    r"|\blatti[ce]*\s+(?:constants?|parameters?)\b[^.\n]{0,40}\b(?:calculation|via\s+dft|through\s+dft|with\s+dft)\b",
     re.IGNORECASE,
 )
 _OPTIMAL_CONVERGENCE_TASK_RE = re.compile(
@@ -1063,13 +1063,18 @@ def supervisor_chain_node(state, chain, name, final_chain=None):
         dict: State update with either ``{"response": ..., "next": "FINISH"}`` or
         ``{"plan": [...], "next": <first_step_agent>}``.
     """
-    with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r") as f:
-        status = f.read()
+    def _read_sup_status_flag() -> str:
+        try:
+            with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r", encoding="utf-8") as f:
+                return f.read().strip().lower()
+        except OSError:
+            return "run"
+
+    status = _read_sup_status_flag()
     while status == "stop":
         print(f"Calculation pause, supervisor is waiting. cwd: {var.my_WORKING_DIRECTORY}")
         time.sleep(5)
-        with open(f"{var.my_WORKING_DIRECTORY}/status.txt", "r") as f:
-            status = f.read()
+        status = _read_sup_status_flag()
 
     print("supervisor is processing!!!!!")
     if var.my_SAVE_DIALOGUE:

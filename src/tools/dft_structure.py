@@ -895,10 +895,16 @@ def write_QE_script_w_ASE(
 
     # Physics-based stoichiometry guard: prevent accidentally writing a clean metal slab
     # as an isolated adsorbate or as a slab+adsorbate system (e.g., forgetting add_myAdsorbate).
-    fname_lower = os.path.basename(filename).lower()
+    fname_base = os.path.basename(filename)
+    fname_lower = fname_base.lower()
     extra_elements = [el for el in listofElements if el not in present_elements]
-    looks_like_slab = bool(re.search(r"(?:slab|surface|substrate|pt111|pt_111|_pt\b|\bpt_|fcc|ontop|on_top|bridge|hcp)", fname_lower))
-    looks_like_adsorbate = bool(re.search(r"(?:adsorb|with_|_co\b|\bco_|mol|gas|isolated)", fname_lower))
+    has_vacuum_axis = any(_detect_vacuum_axes(atoms))
+    looks_like_slab = bool(re.search(r"(?:slab|surface|substrate|pt111|pt_111|_pt\b|\bpt_|fcc|ontop|on_top|bridge|hcp)", fname_lower)) and (has_vacuum_axis or nat >= 8)
+    # Match CO case-sensitively (uppercase 'CO') so elemental cobalt bulk ('Co_hcp_scf.pwi') never collides with CO adsorbate.
+    looks_like_adsorbate = bool(
+        re.search(r"(?:adsorb|with_|mol|gas|isolated)", fname_lower)
+        or re.search(r"(?:^|[_-])CO(?:$|[_.-])", fname_base)
+    )
     if looks_like_adsorbate and not looks_like_slab and nat >= 8:
         avail_structs = []
         if WORKING_DIRECTORY and os.path.isdir(WORKING_DIRECTORY):
@@ -936,7 +942,21 @@ def write_QE_script_w_ASE(
     looks_like_clean_slab = bool(re.search(r"(?:^|[_.-])clean(?:$|[_.-])", fname_lower)) or (
         looks_like_slab and not looks_like_adsorbate and "substrate" in fname_lower
     )
-    if looks_like_clean_slab and ntyp > 1:
+    # Only reject clean-slab inputs when the input file is actually an adsorbed structure
+    # (allows clean multi-species oxide/alloy slabs such as TiO2 or Cu3Au).
+    in_base_low = os.path.basename(tmpinputAtomsDir).lower()
+    in_real = os.path.abspath(resolved_path) if resolved_path else ""
+    adsorbed_canvas_paths = {
+        os.path.abspath(v if os.path.isabs(v) else os.path.join(WORKING_DIRECTORY, v))
+        for k, v in CANVAS.canvas.items()
+        if str(k).startswith("surface_with_adsorbate_") and isinstance(v, str) and v.strip()
+    }
+    input_looks_adsorbed = (
+        in_real in adsorbed_canvas_paths
+        or bool(re.search(r"(?:_fcc_|_ontop_|_on_top_|_bridge_|_hcp_|_adsorb|with_)", in_base_low))
+        or bool(re.search(r"(?:^|[_-])CO(?:$|[_.-])", os.path.basename(tmpinputAtomsDir)))
+    )
+    if looks_like_clean_slab and ntyp > 1 and input_looks_adsorbed:
         avail_structs = []
         if WORKING_DIRECTORY and os.path.isdir(WORKING_DIRECTORY):
             for _r, _ds, _fs in os.walk(WORKING_DIRECTORY):
